@@ -32,7 +32,7 @@ renderer.toneMappingExposure = 1.05;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(68, 1, 0.05, 400);
+const camera = new THREE.PerspectiveCamera(68, 1, 0.08, 340);
 function pixelRatio() {
   const dpr = window.devicePixelRatio || 1;
   return settings.quality === 'low' ? Math.min(dpr, 1) : settings.quality === 'med' ? Math.min(dpr, 1.5) : Math.min(dpr, 2);
@@ -77,6 +77,8 @@ async function boot() {
   game = new Game({ renderer, scene, camera, world, hud, settings, onExit: (msg) => exitToMenu(msg) });
   hud.onLeave = () => confirmBox('Are you sure you want to leave to the main menu?', () => exitToMenu());
   hud.onSettings = () => openSettings(true);
+  hud.onRestart = () => game.restart();
+  hud.onMenu = () => exitToMenu();
   window.__hoi = { game, world, hud, scene, camera };
   setVolume(settings.volume);
   setupMenuActors();

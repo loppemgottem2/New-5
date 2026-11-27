@@ -1,6 +1,6 @@
 // Core gameplay: local player, host-authoritative simulation, replication, items, grenades, waves.
 import * as THREE from 'three';
-import { PLAYER_SPAWN, HOUSE } from './world.js';
+import { PLAYER_SPAWN, HOUSE, HOUSE_KINDS } from './world.js';
 import { buildHumanoid, animateRig, startAction, setHeld, setFirstPerson, disposeRig, flashRig, DEFAULT_LOOK } from './character.js';
 import { ITEMS, FIST, isWeapon, makeItemMesh, makeGroundItem } from './items.js';
 import { Intruder, TYPES, TYPE_CODES } from './ai.js';
@@ -59,7 +59,6 @@ export class Game {
     this.myId = net ? net.id : 'solo';
     this.name = name;
     this.look = look;
-    this.world.resetState();
     this.intruders = new Map();
     this.items = new Map();
     this.grenades = new Map();
@@ -67,6 +66,7 @@ export class Game {
     this.hostQueue = [];
     this.seq = 0;
     this.wave = 0; this.phase = 'intro'; this.phaseT = 7; this.clearedTotal = 0; this.remaining = 0;
+    this.hbT = 0; this.lastHostT = 0; this.lastKind = null;
     this.snapT = 0; this.stateT = 0; this.fullFurnT = 0;
     this.time = 0;
     this.shake = 0;
@@ -80,6 +80,7 @@ export class Game {
       yaw: PLAYER_SPAWN.yaw, pitch: 0.18, bodyYaw: PLAYER_SPAWN.yaw, camDist: 3.4, camCur: 3.4,
       hp: 100, dead: false, deadT: 0, inv: new Array(INV_SIZE).fill(null), sel: -1, cd: 0, pending: null,
       flashlight: false, speed: 0, interactCd: 0, stepT: 0,
+      spec: false, specPos: new THREE.Vector3(), gameOver: false,
     };
     this.camYaw = this.me.yaw;
     this.hud.setEnabled(true);
@@ -96,8 +97,9 @@ export class Game {
       this.hud.setServer(null);
     }
     this.running = true;
-    if (this.isHost) this.hostInit();
-    this.hud.toast('You made it home... but the door is unlocked.', 'big', 3500);
+    this.hud.showGameOver(false);
+    this.hud.showSpectate(false);
+    if (this.isHost) this.startRound();
   }
 
   stop() {
@@ -116,7 +118,10 @@ export class Game {
     this.intruders.clear(); this.items.clear(); this.grenades.clear(); this.remotes.clear();
     this.world.spot.intensity = 0;
     this.world.hemi.intensity = 0.55;
-    this.world.resetState();
+    this.hud.showGameOver(false);
+    this.hud.showSpectate(false);
+    this.hud.setRoster([]);
+    this.world.buildHouse({ kind: 'medium', floor: 0, seed: 1 });
     if (this.net) {
       this.net.onMsg = null;
       this.net.onEvent = null;
@@ -194,7 +199,8 @@ export class Game {
       if (f.state === 'flying') { f.state = 'rest'; f.vx = f.vy = f.vz = 0; f.y = this.world.groundAt(f.x, f.z, f.rad, f.y + 0.3); }
       if (f.state === 'carried' && !this.intruders.get(f.carrier)) { f.state = 'rest'; f.carrier = null; f.y = 0; }
     }
-    if (this.phase === 'cleared' && this.phaseT <= 0) this.phaseT = 3;
+    if ((this.phase === 'won' || this.phase === 'lost') && this.phaseT <= 0) this.phaseT = 3;
+    if (!this.world.houseSpec) this.startRound();
     this.gotFull = true;
     this.hud.toast('You are now hosting this server', 'good');
   }
@@ -202,7 +208,7 @@ export class Game {
   sendFull(pid) {
     const items = [...this.items.values()].map((i) => ({ id: i.id, type: i.type, count: i.count, x: i.x, y: i.y, z: i.z, ry: i.ry, container: i.container, spot: i.spot }));
     this.net.relay(pid, {
-      e: 'full', wv: this.wave, ph: this.phase, pt: this.phaseT, cl: this.clearedTotal,
+      e: 'full', house: this.world.houseSpec, wv: this.wave, ph: this.phase, pt: this.phaseT, cl: this.clearedTotal,
       items, inter: this.world.interStates(), F: this.world.furniture.map((f, i) => this.furnSnap(f, i)),
       I: [...this.intruders.values()].map((i) => i.snap()), seq: this.seq,
     });
@@ -226,11 +232,25 @@ export class Game {
         if (!r.greeted) { r.greeted = true; this.hud.toast(`${r.name} is in the server`); }
         break;
       }
+      case 'house': {
+        if (!host) return;
+        this.applyHouse(e.spec, true);
+        break;
+      }
+      case 'hb': {
+        if (from === this.myId) return;
+        if (from === this.net?.hostId) this.lastHostT = this.time;
+        const r = this.getRemote(from);
+        r.lastT = this.time;
+        r.dead = !!e.d; r.spec = !!e.sp;
+        break;
+      }
       case 'p': {
         if (from === this.myId) return;
         const r = this.getRemote(from);
         r.tx = e.x; r.ty = e.y; r.tz = e.z; r.tyaw = e.yaw; r.speed = e.sp; r.hp = e.hp; r.dead = !!e.d;
-        r.flashlight = !!e.fl; r.heldWanted = e.h || null; r.lastT = this.time;
+        r.flashlight = !!e.fl; r.heldWanted = e.h || null; r.lastT = this.time; r.spec = !!e.s;
+        if (from === this.net?.hostId) this.lastHostT = this.time;
         if (!r.init) { r.init = true; r.x = e.x; r.y = e.y; r.z = e.z; r.yaw = e.yaw; }
         break;
       }
@@ -246,6 +266,7 @@ export class Game {
       }
       case 'snap': {
         if (!host || this.isHost) return;
+        this.lastHostT = this.time;
         this.applySnap(e);
         break;
       }
@@ -301,6 +322,7 @@ export class Game {
 
   applyFull(e) {
     this.gotFull = true;
+    if (e.house && JSON.stringify(e.house) !== JSON.stringify(this.world.houseSpec)) this.applyHouse(e.house, false);
     for (const it of this.items.values()) this.scene.remove(it.mesh);
     this.items.clear();
     for (const it of e.items || []) this.addItemLocal(it);
@@ -317,7 +339,7 @@ export class Game {
       seen.add(id);
       let i = this.intruders.get(id);
       if (!i) {
-        i = new Intruder(this, id, TYPE_CODES[s[1]] || 'grandpa', s[2], s[3], s[5]);
+        i = new Intruder(this, id, TYPE_CODES[s[1]] || 'grandpa', s[2], s[3], s[5], 0.5, s[4]);
         this.intruders.set(id, i);
         i.applySnap(s, true);
       } else i.applySnap(s, first);
@@ -375,10 +397,60 @@ export class Game {
 
   // =====================================================================
   // HOST
-  hostInit() {
-    for (const o of this.world.outsideItems) this.hostSpawnItem(o.type, o.x, o.y, o.z, { ry: o.ry });
+  /** New round: pick a premade house, rebuild it everywhere, respawn everyone outside. */
+  startRound() {
+    let kind = pick(HOUSE_KINDS);
+    if (kind === this.lastKind && Math.random() < 0.6) kind = pick(HOUSE_KINDS);
+    this.lastKind = kind;
+    const spec = { kind, floor: kind === 'duplex' ? (Math.random() < 0.5 ? 1 : 0) : 0, seed: Math.floor(Math.random() * 1e9) };
+    this.wave = (this.wave || 0) + 1;
     this.phase = 'intro';
     this.phaseT = 7;
+    this.bcast({ e: 'house', spec });
+    for (const o of this.world.outsideItems) this.hostSpawnItem(o.type, o.x, o.y, o.z, { ry: o.ry });
+  }
+
+  /** Rebuild the house locally (every client) and reset the round state. */
+  applyHouse(spec, respawn) {
+    for (const i of this.intruders.values()) i.dispose();
+    this.intruders.clear();
+    for (const it of this.items.values()) this.scene.remove(it.mesh);
+    this.items.clear();
+    for (const g of this.grenades.values()) this.scene.remove(g.mesh);
+    this.grenades.clear();
+    for (const f of this.fx) { this.scene.remove(f.obj); f.obj.geometry?.dispose?.(); f.obj.material?.dispose?.(); }
+    this.fx = [];
+    this.hud.clearWorldUI();
+    this.world.buildHouse(spec);
+    if (respawn || this.me.dead) this.respawn();
+    this.hud.toast(`${HOUSE.name}: you made it home... but the door is unlocked.`, 'big', 3800);
+  }
+
+  respawn() {
+    const me = this.me;
+    me.dead = false; me.spec = false; me.gameOver = false;
+    me.hp = 100;
+    me.pos.set(PLAYER_SPAWN.x + rand(-1.5, 1.5), 0, PLAYER_SPAWN.z);
+    me.vx = me.vz = me.vy = 0;
+    me.yaw = me.bodyYaw = PLAYER_SPAWN.yaw;
+    me.pitch = 0.18;
+    me.pending = null;
+    this.hud.showDead(false);
+    this.hud.showGameOver(false);
+    this.hud.showSpectate(false);
+  }
+
+  /** Solo restart from the game over screen. */
+  restart() {
+    if (!this.running) return;
+    if (this.isHost) this.startRound();
+  }
+
+  /** Players with a live heartbeat (seen in the last few seconds). */
+  connectedPlayers() {
+    const list = [{ id: this.myId, name: this.name, dead: this.me.dead, me: true }];
+    for (const r of this.remotes.values()) if (r.init && this.time - r.lastT < 6) list.push({ id: r.id, name: r.name, dead: r.dead });
+    return list;
   }
 
   newId(prefix) { this.seq++; return `${prefix}${this.myId}_${this.seq}`; }
@@ -471,79 +543,74 @@ export class Game {
     }
   }
 
-  hostWave(dt) {
+  hostRound(dt) {
     this.phaseT -= dt;
-    if (this.phase === 'intro' && this.phaseT <= 0) this.startWave(1);
+    if (this.phase === 'intro' && this.phaseT <= 0) this.spawnIntruders();
     else if (this.phase === 'active') {
       let alive = 0;
       for (const i of this.intruders.values()) if (i.alive) alive++;
       this.remaining = alive;
+      const players = this.connectedPlayers();
       if (alive === 0) {
-        this.phase = 'cleared';
-        this.phaseT = 14;
-        this.hostToast(`House cleared! Wave ${this.wave} complete`, 'big', 3500, 'clear');
+        this.phase = 'won';
+        this.phaseT = 10;
+        this.hostToast('House cleared! You got your home back.', 'big', 3500, 'clear');
+      } else if (players.length > 1 && players.every((p) => p.dead)) {
+        this.phase = 'lost';
+        this.phaseT = 8;
+        this.hostToast('Everyone got knocked out...', 'bad', 3500);
       }
-    } else if (this.phase === 'cleared' && this.phaseT <= 0) this.startWave(this.wave + 1);
+    } else if ((this.phase === 'won' || this.phase === 'lost') && this.phaseT <= 0) this.startRound();
   }
 
-  startWave(n) {
+  /** One-time spawn of the intruders for this round, in random rooms, with random difficulty. */
+  spawnIntruders() {
     const w = this.world;
-    this.wave = n;
     this.phase = 'active';
     this.phaseT = 0;
-    const count = Math.min(2 + Math.floor((n - 1) * 0.75), 6);
-    const types = [];
-    if (n === 1) types.push('grandpa', pick(['grandma', 'hider']));
-    else if (n === 2) types.push('grandpa', 'grandma', 'hider');
+    const counts = { small: [2, 3], medium: [3, 4], large: [4, 6], duplex: [3, 4] }[HOUSE.kind] || [3, 4];
+    const count = counts[0] + Math.floor(Math.random() * (counts[1] - counts[0] + 1));
+    const types = ['grandpa'];
     while (types.length < count) types.push(pick(['grandpa', 'grandpa', 'grandma', 'hider']));
-    // keep it fair
     let hiders = 0, grandmas = 0;
     for (let i = 0; i < types.length; i++) {
-      if (types[i] === 'hider' && ++hiders > 1 + Math.floor(n / 4)) types[i] = 'grandpa';
+      if (types[i] === 'hider' && ++hiders > (HOUSE.kind === 'large' ? 2 : 1)) types[i] = 'grandpa';
       if (types[i] === 'grandma' && ++grandmas > 2) types[i] = 'grandpa';
     }
     hiders = types.filter((t) => t === 'hider').length;
     grandmas = types.filter((t) => t === 'grandma').length;
-    const players = this.aiPlayers();
-    const occupied = new Set(players.map((p) => w.roomAt(p.x, p.z)?.id).filter(Boolean));
-    const freeRooms = shuffle(w.rooms.filter((r) => !occupied.has(r.id)));
-    const usedHideRooms = new Set();
-    let ri = 0;
-    for (const type of types) {
+    const yb = w.unitBase;
+    const hideRooms = new Set();
+    for (const type of shuffle(types)) {
       const id = this.newId('x');
-      let x, z;
+      // difficulty skews low: most intruders are average or worse, a few are tough
+      const diff = Math.pow(Math.random(), 1.6);
       if (type === 'hider') {
-        const dark = freeRooms.filter((r) => !usedHideRooms.has(r.id) && r.id !== 'hall').sort((a, b) => a.windows - b.windows + (Math.random() - 0.5));
-        const room = dark[0] || pick(w.rooms.filter((r) => r.id !== 'hall'));
-        usedHideRooms.add(room.id);
-        const spots = room.hide.filter((s) => w.nav.isFreeWorld(s.x, s.z));
-        const s = spots.length ? pick(spots) : w.nav.randomPointIn(room.rect, 0.5);
-        x = s.x; z = s.z;
-        const intr = new Intruder(this, id, type, x, z, rand(0, 6.28));
-        intr.hideRoom = room; intr.hideSpot = s; intr.state = 'hide'; intr.crouch = 1;
+        const best = w.darkestSpot(hideRooms) || w.darkestSpot(new Set());
+        hideRooms.add(best.room.id);
+        const intr = new Intruder(this, id, type, best.x, best.z, rand(0, 6.28), diff, yb);
+        intr.hideRoom = best.room; intr.hideSpot = { x: best.x, z: best.z }; intr.state = 'hide'; intr.crouch = 1;
         this.intruders.set(id, intr);
-        this.hostSetInter('sw_' + room.id, false);
+        this.hostSetInter('sw_' + best.room.id, false);
         continue;
       }
-      const room = freeRooms.length ? freeRooms[ri++ % freeRooms.length] : pick(w.rooms);
+      const room = pick(w.rooms);
       const p = w.nav.randomPointIn(room.rect, 0.5);
-      this.intruders.set(id, new Intruder(this, id, type, p.x, p.z, rand(0, 6.28)));
+      this.intruders.set(id, new Intruder(this, id, type, p.x, p.z, rand(0, 6.28), diff, yb));
     }
-    // items for this wave
+    // items for this house
     const inside = (s) => !!s.room;
-    const needG = hiders + 1 - this.countItems('grenade');
-    for (let i = 0; i < needG; i++) this.hostSpawnAtSpot('grenade', inside);
-    const needT = grandmas - this.countItems('teddy');
-    for (let i = 0; i < needT; i++) this.hostSpawnAtSpot('teddy', (s) => !s.container);
-    if (this.countItems('medkit') < 2) this.hostSpawnAtSpot('medkit', (s) => s.container === 'vanity' || s.room === 'bath' || s.room === 'bed1');
-    if (this.countItems('soda') < 3) { this.hostSpawnAtSpot('soda', (s) => s.container === 'fridge'); this.hostSpawnAtSpot('soda', (s) => s.container === 'fridge'); }
-    if (n === 1) {
-      this.hostSpawnAtSpot('pan', (s) => s.room === 'kitchen' && !s.container);
-      this.hostSpawnAtSpot('knife', (s) => s.room === 'kitchen');
-      this.hostSpawnAtSpot('flashlight', (s) => s.room === 'hall' || s.room === 'living');
-      this.hostSpawnAtSpot('grenade', (s) => s.container && s.container.startsWith('cab'));
-    }
-    this.hostToast(`Wave ${n}: ${types.length} intruders are in your house!`, 'big', 3500);
+    for (let i = 0; i < hiders + 1; i++) this.hostSpawnAtSpot('grenade', inside);
+    for (let i = 0; i < grandmas; i++) this.hostSpawnAtSpot('teddy', (s) => !s.container);
+    this.hostSpawnAtSpot('medkit', (s) => s.container === 'vanity' || s.room === 'bath' || s.room === 'bed1');
+    if (Math.random() < 0.5) this.hostSpawnAtSpot('medkit', inside);
+    this.hostSpawnAtSpot('soda', (s) => s.container === 'fridge');
+    this.hostSpawnAtSpot('soda', (s) => s.container === 'fridge');
+    this.hostSpawnAtSpot('pan', (s) => s.room === 'kitchen' && !s.container);
+    this.hostSpawnAtSpot('knife', (s) => s.room === 'kitchen');
+    this.hostSpawnAtSpot('flashlight', (s) => s.room === 'hall' || s.room === 'living');
+    if (Math.random() < 0.6) this.hostSpawnAtSpot('grenade', (s) => s.container && s.container.startsWith('cab'));
+    this.hostToast(`${types.length} intruders are in your house!`, 'big', 3500);
   }
 
   hostUpdate(dt) {
@@ -551,7 +618,7 @@ export class Game {
     const q = this.hostQueue;
     this.hostQueue = [];
     for (const [from, m] of q) this.hostHandle(from, m);
-    this.hostWave(dt);
+    this.hostRound(dt);
     for (const [id, i] of this.intruders) {
       i.hostUpdate(dt);
       if (i.removed) { i.dispose(); this.intruders.delete(id); }
@@ -591,7 +658,7 @@ export class Game {
       const p = { x: f.x + f.vx * h, z: f.z + f.vz * h };
       // walls
       for (const r of w.rects) {
-        if (!r.active || r.h <= f.y + 0.1) continue;
+        if (!r.active || r.h <= f.y + 0.1 || r.y0 >= f.y + f.h) continue;
         const push = circleRect(p.x, p.z, f.rad, r);
         if (push) {
           p.x += push[0]; p.z += push[1];
@@ -608,7 +675,8 @@ export class Game {
       }
       f.x = p.x; f.z = p.z;
       f.y += f.vy * h;
-      if (w.isInside(f.x, f.z) && f.y + f.h > HOUSE.wallH - 0.05) { f.y = HOUSE.wallH - 0.05 - f.h; f.vy = -Math.abs(f.vy) * 0.3; }
+      const ceil = w.ceilAt(f.x, f.z, f.y + 0.1);
+      if (f.y + f.h > ceil - 0.05) { f.y = ceil - 0.05 - f.h; f.vy = -Math.abs(f.vy) * 0.3; }
       const ground = w.groundAt(f.x, f.z, f.rad, f.y + 0.05);
       if (f.y <= ground) {
         f.y = ground;
@@ -747,7 +815,7 @@ export class Game {
     const fx = Math.sin(me.bodyYaw), fz = Math.cos(me.bodyYaw);
     const p = { x: me.pos.x + fx * 0.7, z: me.pos.z + fz * 0.7 };
     // don't drop inside a wall
-    if (this.world.losBlocked(me.pos.x, me.pos.z, p.x, p.z, 0.4)) { p.x = me.pos.x; p.z = me.pos.z; }
+    if (this.world.losBlocked(me.pos.x, me.pos.z, p.x, p.z, 0.4, me.pos.y)) { p.x = me.pos.x; p.z = me.pos.z; }
     this.toHost({ a: 'drop', type, count, x: +p.x.toFixed(2), y: +me.pos.y.toFixed(2), z: +p.z.toFixed(2) });
   }
   useFromInventory(i) {
@@ -780,12 +848,18 @@ export class Game {
     if (me.hp <= 0) {
       me.hp = 0;
       me.dead = true;
-      me.deadT = 6;
+      me.deadT = 2.5;
+      me.spec = false;
+      me.gameOver = false;
       me.flashlight = false;
+      me.pending = null;
       sfx.death();
       const by = e.s === 'furniture' ? 'flying furniture' : e.s === 'hider' ? 'the Hider' : e.s === 'grandpa' ? 'Grandpa' : e.s === 'grenade' ? 'your own grenade' : 'an intruder';
-      this.hud.showDead(true, `Taken out by ${by}. Respawning...`);
+      this.deathText = `Taken out by ${by}.`;
+      const alone = this.connectedPlayers().length === 1;
+      this.hud.showDead(true, alone ? this.deathText : `${this.deathText} You'll spectate until the next house.`);
       this.hud.closeInventory();
+      this.sendHeartbeat();
     }
   }
 
@@ -849,7 +923,7 @@ export class Game {
         if (Math.abs(i.y - me.pos.y) > 1.3) continue;
         const dot = d > 0.01 ? (dx * fx + dz * fz) / d : 1;
         if (dot < 0.42 && d > 0.8) continue;
-        if (this.world.losBlocked(me.pos.x, me.pos.z, i.x, i.z, 0.9)) continue;
+        if (this.world.losBlocked(me.pos.x, me.pos.z, i.x, i.z, 0.9, me.pos.y)) continue;
         if (d < bd) { bd = d; best = i; }
       }
       if (best) {
@@ -897,18 +971,36 @@ export class Game {
     if (me.pending) { me.pending.t -= dt; if (me.pending.t <= 0) this.resolvePending(); }
 
     if (me.dead) {
-      me.deadT -= dt;
-      this.hud.showDead(true);
-      if (me.deadT <= 0) {
-        me.dead = false;
-        me.hp = 100;
-        me.pos.set(PLAYER_SPAWN.x + rand(-1.5, 1.5), 0, PLAYER_SPAWN.z);
-        me.vx = me.vz = me.vy = 0;
-        me.yaw = me.bodyYaw = PLAYER_SPAWN.yaw;
-        this.hud.showDead(false);
-        this.hud.toast('Back on your feet. Get them out!', '', 2000);
-      }
       me.speed = 0;
+      if (me.gameOver) return;
+      me.deadT -= dt;
+      if (me.deadT > 0) return;
+      const alone = this.connectedPlayers().length === 1;
+      if (alone) {
+        // nobody left to watch: game over, restart from the menu
+        me.gameOver = true; me.spec = false;
+        this.hud.showDead(false);
+        this.hud.showSpectate(false);
+        this.hud.showGameOver(true, this.deathText || '');
+        return;
+      }
+      if (!me.spec) {
+        me.spec = true;
+        me.specPos.copy(this.camera.position);
+        this.hud.showDead(false);
+        this.hud.showSpectate(true);
+        this.sendHeartbeat();
+      }
+      // free flying spectator camera
+      const d = this.camDir(_v);
+      const sx = -Math.cos(me.yaw), sz = Math.sin(me.yaw);
+      const sp = 7;
+      me.specPos.x += (d.x * -inp.my + sx * inp.mx) * sp * dt;
+      me.specPos.y += d.y * -inp.my * sp * dt + ((inp.jumpHeld ? 1 : 0) - (inp.attack ? 1 : 0)) * sp * 0.7 * dt;
+      me.specPos.z += (d.z * -inp.my + sz * inp.mx) * sp * dt;
+      me.specPos.x = clamp(me.specPos.x, -45, 45);
+      me.specPos.y = clamp(me.specPos.y, 0.4, 30);
+      me.specPos.z = clamp(me.specPos.z, -45, 25);
       return;
     }
 
@@ -920,7 +1012,8 @@ export class Game {
     let dx = fx * -my + rx * mx, dz = fz * -my + rz * mx;
     const dl = Math.hypot(dx, dz);
     if (dl > 1e-4) { dx /= dl; dz /= dl; }
-    const speed = 4.8 * mag;
+    // walk with a light push, run when the joystick is pushed all the way (any direction)
+    const speed = mag >= 0.9 ? 5.0 : 2.6 * (mag / 0.9);
     me.vx = damp(me.vx, dx * speed, me.grounded ? 12 : 3, dt);
     me.vz = damp(me.vz, dz * speed, me.grounded ? 12 : 3, dt);
     const prev = { x: me.pos.x, z: me.pos.z };
@@ -969,11 +1062,17 @@ export class Game {
     if ((inp.attackPressed || inp.attack) && !this.hud.inventoryOpen) this.tryAttack();
   }
 
+  sendHeartbeat() {
+    if (!this.online || !this.net) return;
+    this.hbT = 1;
+    this.net.relay('all', { e: 'hb', d: this.me.dead ? 1 : 0, sp: this.me.spec ? 1 : 0 });
+  }
+
   // =====================================================================
   // interaction prompt
   findInteraction() {
     const me = this.me, w = this.world;
-    if (me.dead || this.hud.inventoryOpen) return null;
+    if (me.dead || me.spec || this.hud.inventoryOpen) return null;
     const cands = [];
     const dir = this.camDir(_v2);
     const score = (x, y, z, d) => {
@@ -986,7 +1085,7 @@ export class Game {
       if (it.container && !w.isContainerOpen(it.container)) continue;
       const d = Math.hypot(it.x - me.pos.x, it.z - me.pos.z);
       if (d > 1.9 || Math.abs(it.y - me.pos.y) > 1.7) continue;
-      if (w.losBlocked(me.pos.x, me.pos.z, it.x, it.z, 0.95)) continue;
+      if (w.losBlocked(me.pos.x, me.pos.z, it.x, it.z, 0.95, me.pos.y)) continue;
       const def = ITEMS[it.type];
       cands.push({ s: score(it.x, it.y, it.z, d), t: { item: it, name: def.name + (it.count > 1 ? ` x${it.count}` : ''), action: 'Pick up', size: def.size, pos: [it.x, it.y + (it.mesh.userData.height || 0.1) * 0.5 + 0.12, it.z] } });
     }
@@ -994,14 +1093,14 @@ export class Game {
       const d = Math.hypot(it.pos.x - me.pos.x, it.pos.z - me.pos.z);
       const range = it.kind === 'door' ? 1.7 : 1.45;
       if (d > range || Math.abs(it.pos.y - (me.pos.y + 1)) > 1.6) continue;
-      if (it.kind !== 'door' && w.losBlocked(me.pos.x, me.pos.z, it.pos.x, it.pos.z, 0.95)) continue;
+      if (it.kind !== 'door' && w.losBlocked(me.pos.x, me.pos.z, it.pos.x, it.pos.z, 0.95, me.pos.y)) continue;
       cands.push({ s: score(it.pos.x, it.pos.y, it.pos.z, d) + (it.kind === 'door' ? 0.25 : 0), t: { inter: it, name: it.name, action: w.interLabel(it), size: it.size, pos: [it.pos.x, it.pos.y, it.pos.z] } });
     }
     if (this.hasItem('teddy')) {
       for (const i of this.intruders.values()) {
         if (i.type !== 'grandma' || !i.alive || i.teddy) continue;
         const d = Math.hypot(i.x - me.pos.x, i.z - me.pos.z);
-        if (d > 2.2) continue;
+        if (d > 2.2 || Math.abs(i.y - me.pos.y) > 1.2) continue;
         cands.push({ s: d - 1, t: { grandma: i, name: 'Grandma', action: 'Give Teddy Bear', size: 'm', pos: [i.x, i.y + 1.25, i.z] } });
       }
     }
@@ -1046,7 +1145,7 @@ export class Game {
       g.vy -= 14 * h;
       const p = { x: g.x + g.vx * h, z: g.z + g.vz * h };
       for (const r of w.rects) {
-        if (!r.active || r.h <= g.y) continue;
+        if (!r.active || r.h <= g.y || r.y0 > g.y + 0.1) continue;
         const push = circleRect(p.x, p.z, 0.07, r);
         if (push) {
           p.x += push[0]; p.z += push[1];
@@ -1058,7 +1157,8 @@ export class Game {
       }
       g.x = p.x; g.z = p.z;
       g.y += g.vy * h;
-      if (w.isInside(g.x, g.z) && g.y > HOUSE.wallH - 0.1) { g.y = HOUSE.wallH - 0.1; g.vy = -Math.abs(g.vy) * 0.4; }
+      const ceil = w.ceilAt(g.x, g.z, g.y);
+      if (g.y > ceil - 0.1) { g.y = ceil - 0.1; g.vy = -Math.abs(g.vy) * 0.4; }
       const ground = w.groundAt(g.x, g.z, 0.07, g.y + 0.05);
       if (g.y <= ground) {
         g.y = ground;
@@ -1088,21 +1188,21 @@ export class Game {
     sfx.explode(d);
     this.shake = Math.min(1.2, this.shake + Math.max(0, 1.2 - d / 12));
     if (this.settings.vibrate && navigator.vibrate && d < 15) { try { navigator.vibrate(200); } catch { /* */ } }
-    if (!me.dead && d < R && !w.losBlocked(e.x, e.z, me.pos.x, me.pos.z, 1.0)) {
+    if (!me.dead && d < R && !w.losBlocked(e.x, e.z, me.pos.x, me.pos.z, 0.6, e.y)) {
       this.applyDamage({ a: Math.round(60 * (1 - d / R)), x: e.x, z: e.z, s: 'grenade' });
     }
     if (this.isHost) {
       for (const i of this.intruders.values()) {
         if (!i.alive) continue;
         const di = Math.hypot(i.x - e.x, i.z - e.z, (i.y + 0.9) - e.y);
-        if (di > R || w.losBlocked(e.x, e.z, i.x, i.z, 1.0)) continue;
+        if (di > R || w.losBlocked(e.x, e.z, i.x, i.z, 0.6, e.y)) continue;
         const dmg = 175 * Math.pow(1 - di / R, 0.7);
         i.damage(dmg, e.owner, e.x, e.z);
       }
       for (const f of w.furniture) {
         if (f.state === 'carried') continue;
         const df = Math.hypot(f.x - e.x, f.z - e.z);
-        if (df > R * 0.8 || w.losBlocked(e.x, e.z, f.x, f.z, 1.0)) continue;
+        if (df > R * 0.8 || w.losBlocked(e.x, e.z, f.x, f.z, 0.6, e.y)) continue;
         const k = (1 - df / (R * 0.8)) * 9 / Math.sqrt(f.mass);
         f.state = 'flying'; f.hit = true;
         f.vx += ((f.x - e.x) / (df || 1)) * k * 2; f.vz += ((f.z - e.z) / (df || 1)) * k * 2; f.vy += k * 1.4;
@@ -1195,8 +1295,10 @@ export class Game {
       if (this.stateT <= 0) {
         this.stateT = STATE_RATE;
         const me = this.me;
-        this.net.relay('all', { e: 'p', x: +me.pos.x.toFixed(2), y: +me.pos.y.toFixed(2), z: +me.pos.z.toFixed(2), yaw: +me.bodyYaw.toFixed(2), sp: +me.speed.toFixed(1), hp: Math.round(me.hp), d: me.dead ? 1 : 0, h: this.heldType() || '', fl: me.flashlight ? 1 : 0 });
+        this.net.relay('all', { e: 'p', x: +me.pos.x.toFixed(2), y: +me.pos.y.toFixed(2), z: +me.pos.z.toFixed(2), yaw: +me.bodyYaw.toFixed(2), sp: +me.speed.toFixed(1), hp: Math.round(me.hp), d: me.dead ? 1 : 0, h: this.heldType() || '', fl: me.flashlight ? 1 : 0, s: me.spec ? 1 : 0 });
       }
+      this.hbT -= dt;
+      if (this.hbT <= 0) this.sendHeartbeat();
     }
     // furniture + item visuals
     for (const f of this.world.furniture) {
@@ -1210,7 +1312,7 @@ export class Game {
     this.updateCamera(dt);
     // indoors the sky light is blocked by the roof: dim ambient so rooms with the lights off are dark
     const cp = this.camera.position;
-    const inside = this.world.isInside(cp.x, cp.z) && cp.y < HOUSE.wallH;
+    const inside = this.world.isInside(cp.x, cp.z) && cp.y < HOUSE.top;
     this.world.hemi.intensity = damp(this.world.hemi.intensity, inside ? 0.26 : 0.55, 4, dt);
     this.updateHUD(dt);
   }
@@ -1243,6 +1345,13 @@ export class Game {
   updateCamera(dt) {
     const me = this.me, cam = this.camera, w = this.world;
     const dir = this.camDir(_v);
+    if (me.spec) {
+      const d = this.camDir(_v);
+      cam.position.copy(me.specPos);
+      cam.lookAt(me.specPos.x + d.x, me.specPos.y + d.y, me.specPos.z + d.z);
+      this.fpView = false;
+      return;
+    }
     let fp = me.camDist < 0.75 && !me.dead;
     const sh = this.shake;
     this.shake = Math.max(0, this.shake - dt * 2.2);
@@ -1250,7 +1359,7 @@ export class Game {
     // third person camera squeezed against a wall: fall back to the first person view
     if (!fp && !me.dead && me.camCur < 0.6) {
       const tx0 = me.pos.x - dir.x * me.camDist, tz0 = me.pos.z - dir.z * me.camDist;
-      const c0 = w.cameraClip(me.pos.x, me.pos.y + 1.55, me.pos.z, tx0, me.pos.y + 1.55 - dir.y * me.camDist, tz0);
+      const c0 = w.cameraClip(me.pos.x, me.pos.y + 1.55, me.pos.z, tx0, me.pos.y + 1.55 - dir.y * me.camDist, tz0, me.pos.y);
       if (me.camDist * c0.t < 0.6) { fp = true; me.camCur = me.camDist * c0.t; }
     }
     this.fpView = fp;
@@ -1266,19 +1375,20 @@ export class Game {
     // over-the-shoulder offset so the character doesn't block the middle of the screen
     const rxv = -Math.cos(me.yaw), rzv = Math.sin(me.yaw);
     let off = me.dead ? 0 : Math.min(0.5, me.camDist * 0.15);
-    if (off > 0) off *= w.cameraClip(me.pos.x, pivotY, me.pos.z, me.pos.x + rxv * off, pivotY, me.pos.z + rzv * off).t;
+    if (off > 0) off *= w.cameraClip(me.pos.x, pivotY, me.pos.z, me.pos.x + rxv * off, pivotY, me.pos.z + rzv * off, me.pos.y).t;
     const px = me.pos.x + rxv * off, pz = me.pos.z + rzv * off;
     const want = me.dead ? 4.5 : me.camDist;
     const tx = px - dir.x * want, ty = pivotY - dir.y * want, tz = pz - dir.z * want;
-    const clip = w.cameraClip(px, pivotY, pz, tx, ty, tz);
+    const clip = w.cameraClip(px, pivotY, pz, tx, ty, tz, me.pos.y);
     let dist = want * clip.t;
     // smooth: snap in, ease out
     me.camCur = dist < me.camCur ? dist : damp(me.camCur, dist, 6, dt);
     const d = me.camCur;
     let cx = px - dir.x * d, cy = pivotY - dir.y * d, cz = pz - dir.z * d;
     if (clip.maxY !== Infinity) cy = Math.min(cy, clip.maxY);
-    cy = Math.max(cy, (w.isInside(cx, cz) ? 0.25 : 0.3));
-    if (w.isInside(px, pz) || w.isInside(cx, cz)) cy = Math.min(cy, HOUSE.wallH - 0.2);
+    const fb = w.floorBase(me.pos.y);
+    cy = Math.max(cy, (w.isInside(cx, cz) ? fb + 0.25 : 0.3));
+    if (w.isInside(px, pz) || w.isInside(cx, cz)) cy = Math.min(cy, fb + HOUSE.wallH - 0.2);
     cam.position.set(cx + jx, cy + jy, cz);
     cam.lookAt(cx + dir.x, cy + dir.y, cz + dir.z);
   }
@@ -1299,9 +1409,11 @@ export class Game {
     let alive = 0;
     for (const i of this.intruders.values()) if (i.alive) alive++;
     if (this.gotFull || this.isHost) {
-      if (this.phase === 'intro') hud.setWave('Welcome home', `Something's not right... (${Math.max(0, Math.ceil(this.phaseT))})`);
-      else if (this.phase === 'active') hud.setWave(`Wave ${this.wave}`, `${alive} intruder${alive === 1 ? '' : 's'} left inside`);
-      else hud.setWave(`Wave ${this.wave} cleared!`, `Next wave in ${Math.max(0, Math.ceil(this.phaseT))}s`);
+      const t = Math.max(0, Math.ceil(this.phaseT));
+      if (this.phase === 'intro') hud.setWave(HOUSE.name, `Something's not right... (${t})`);
+      else if (this.phase === 'active') hud.setWave(HOUSE.name, `${alive} intruder${alive === 1 ? '' : 's'} left inside`);
+      else if (this.phase === 'won') hud.setWave('House cleared!', `Moving to a new house in ${t}s`);
+      else hud.setWave('Everyone got knocked out', `New house in ${t}s`);
     }
     // prompt
     const t = this.findInteraction();
@@ -1321,7 +1433,19 @@ export class Game {
     for (const r of this.remotes.values()) {
       if (!r.rig.root.visible) continue;
       const p = this.project(r.x, r.y + 2.0, r.z);
-      if (p) labels.push({ x: p.x, y: p.y, name: r.name + (r.dead ? ' (down)' : ''), hp: r.hp < 100 ? r.hp / 100 : null, color: '#bfe6ff' });
+      if (p) labels.push({ x: p.x, y: p.y, name: r.name + (r.spec ? ' (spectating)' : r.dead ? ' (down)' : ''), hp: r.hp < 100 && !r.dead ? r.hp / 100 : null, color: '#bfe6ff' });
+    }
+    // roster with heartbeat status
+    if (this.online) {
+      const rows = [{ name: this.name + ' (you)', st: this.me.spec ? 'spec' : this.me.dead ? 'down' : 'alive' }];
+      for (const r of this.remotes.values()) {
+        if (!r.init && !r.greeted) continue;
+        const age = this.time - r.lastT;
+        rows.push({ name: r.name + (r.id === this.net.hostId ? ' (host)' : ''), st: age > 3 ? 'lag' : r.spec ? 'spec' : r.dead ? 'down' : 'alive' });
+      }
+      hud.setRoster(rows);
+      const hostGone = !this.isHost && this.gotFull && this.time - this.lastHostT > 5;
+      hud.setBanner(hostGone ? 'Lost contact with the host... waiting' : null);
     }
     hud.renderLabels(labels);
     hud.updateBubbles(dt, (key) => {

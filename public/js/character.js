@@ -126,8 +126,10 @@ export function buildHumanoid(lookIn = {}) {
       // shorts cuff
       mesh(cyl(0.07, 0.072, 0.05), mats.pants, hip, 0, -0.36, 0);
     }
-    const shoe = mesh(box(0.105, 0.075, 0.23), mats.shoes, knee, 0, -0.395, 0.035);
-    mesh(sph(0.053, 12, 8), mats.shoes, knee, 0, -0.39, 0.13).scale.set(1, 0.7, 0.8);
+    // rounded (cylinder-like) shoe
+    const shoe = mesh(cap(0.052, 0.15), mats.shoes, knee, 0, -0.392, 0.045);
+    shoe.rotation.x = Math.PI / 2;
+    shoe.scale.set(1.0, 1.0, 0.72);
     shoe.userData.part = 'shoe';
     legs.push({ hip, knee });
   }
@@ -247,20 +249,20 @@ export function buildHumanoid(lookIn = {}) {
   // mouth
   const mouthY = 0.052;
   if (look.mouth === 'smile') {
-    const m = mesh(torus(0.022, 0.0055, Math.PI), mats.mouth, head, 0, mouthY + 0.017, 0.098);
+    const m = mesh(torus(0.022, 0.0055, Math.PI), mats.mouth, head, 0, mouthY + 0.017, 0.107);
     m.rotation.z = Math.PI;
   } else if (look.mouth === 'frown') {
-    mesh(torus(0.02, 0.0055, Math.PI), mats.mouth, head, 0, mouthY - 0.012, 0.098);
+    mesh(torus(0.02, 0.0055, Math.PI), mats.mouth, head, 0, mouthY - 0.012, 0.107);
   } else if (look.mouth === 'grin') {
-    const t = mesh(box(0.05, 0.016, 0.01), mats.teeth, head, 0, mouthY, 0.098);
+    const t = mesh(box(0.05, 0.016, 0.01), mats.teeth, head, 0, mouthY, 0.107);
     t.rotation.x = -0.15;
-    const m = mesh(torus(0.026, 0.004, Math.PI), mats.mouth, head, 0, mouthY + 0.012, 0.096);
+    const m = mesh(torus(0.026, 0.004, Math.PI), mats.mouth, head, 0, mouthY + 0.012, 0.105);
     m.rotation.z = Math.PI;
   } else if (look.mouth === 'open') {
-    const m = mesh(sph(0.018, 12, 8), mats.mouth, head, 0, mouthY, 0.096);
+    const m = mesh(sph(0.018, 12, 8), mats.mouth, head, 0, mouthY, 0.105);
     m.scale.set(1.1, 0.8, 0.4);
   } else {
-    mesh(box(0.042, 0.008, 0.01), mats.mouth, head, 0, mouthY, 0.099);
+    mesh(box(0.046, 0.011, 0.012), mats.mouth, head, 0, mouthY, 0.108);
   }
   if (old) {
     const wr = mats.skinDark;
@@ -335,8 +337,10 @@ export function buildHumanoid(lookIn = {}) {
       break;
     }
     case 'afro': {
-      const a = mesh(sph(0.165, 18, 14), hm, head, 0, 0.17, -0.025);
-      a.scale.set(1, 0.92, 0.95);
+      // sits on the back/top of the head so the face stays visible
+      hairCap(0.12, -0.22);
+      const a = mesh(sph(0.16, 18, 14), hm, head, 0, 0.18, -0.075);
+      a.scale.set(1.05, 0.95, 0.95);
       break;
     }
     case 'balding': {
@@ -365,8 +369,9 @@ export function buildHumanoid(lookIn = {}) {
     b.scale.set(0.98, 1.1, 1.05);
   } else if (look.facial === 'stubble') {
     const st = std(shade(look.hairColor, 0.9), 1, { transparent: true, opacity: 0.55 });
-    const b = mesh(sphPart(0.088, Math.PI * 0.45, Math.PI * 0.4), st, head, 0, 0.07, 0.022);
-    b.scale.set(1.01, 0.85, 1.02);
+    // stubble on cheeks/chin, kept behind the mouth so the lips stay visible
+    const b = mesh(sphPart(0.088, Math.PI * 0.5, Math.PI * 0.38), st, head, 0, 0.07, 0.012);
+    b.scale.set(1.02, 0.85, 1.0);
   }
   // accessories
   switch (look.acc) {
@@ -445,10 +450,8 @@ export function buildHumanoid(lookIn = {}) {
     const hand = new THREE.Group();
     hand.position.y = -0.25;
     elbow.add(hand);
-    const hm2 = mesh(sph(0.046, 12, 10), mats.skin, hand, 0, -0.01, 0.005);
-    hm2.scale.set(0.8, 1.1, 0.65);
-    const thumb = mesh(cap(0.014, 0.025), mats.skin, hand, -s * 0.03, 0.005, 0.02);
-    thumb.rotation.z = s * 0.5;
+    // simple ball hand
+    mesh(sph(0.055, 14, 10), mats.skin, hand, 0, -0.02, 0.005);
     arms.push({ shoulder, elbow, hand });
   }
   // [0] = left (+x), [1] = right (-x)

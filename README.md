@@ -20,7 +20,7 @@ traffic. For play over the internet, deploy it to any Node host that supports We
 
 | Control | What it does |
 | --- | --- |
-| Left joystick | Move |
+| Left joystick | Move: push a little to walk, all the way to run |
 | Drag on the right side | Look around |
 | Pinch | Zoom the camera. Zoom all the way in for first person: you only see your hands and legs, and other players still see your whole body |
 | Sword button | Attack with the item in your hand: swing, throw a grenade, drink or heal, toggle the flashlight |
@@ -32,10 +32,21 @@ traffic. For play over the internet, deploy it to any Node host that supports We
 Desktop testing: WASD to move, drag the mouse to look, wheel to zoom, F to attack, E to interact,
 Space to jump, 1-5 for hotbar slots, B for the backpack.
 
-### The house
+### Rounds and houses
 
-One floor with a living room, kitchen, hallway, master bedroom, bathroom, a windowless storage
-room and a kids' bedroom. Doors, kitchen cabinets, the bathroom vanity and the fridge all open
+Every round you come home to one of these premade houses, picked at random:
+
+- **Small house**: dirty, cramped hallway, 7 small rooms
+- **Medium house**: the original layout (living room, kitchen, hallway, two bedrooms, bathroom, storage room)
+- **Luxury mansion**: big, bright, 9 rooms with a grand foyer, dining room, office and walk-in closet
+- **Duplex apartment**: a two-story building where your apartment is either upstairs (outside stairs)
+  or downstairs; the other apartment is empty and locked
+
+The intruders spawn once per round, in random rooms, each with a random difficulty (most are average or
+worse, a few are tough). Clear them all and you move to a new house. Get knocked out with other players
+still alive and you spectate with a flying camera until the next house. If you're the only player
+left, it's game over and you restart. Every player sends a heartbeat, and the player list in the top
+right shows who is alive, spectating, down, or has lost connection. Doors, kitchen cabinets, the bathroom vanity and the fridge all open
 and close. Every room has a light switch. With the lights off the house is dark, apart from the
 evening sun coming through the windows.
 
@@ -43,12 +54,12 @@ evening sun coming through the windows.
 
 - **Grandpa**: wanders until he spots you, then runs to the nearest chair, stool, lamp, box or
   table, lifts it over his head and throws it at you. Heavier and faster furniture does more
-  damage. He keeps grabbing more, and drops whatever he's holding if he loses you.
+  damage. His aim and throw strength vary, and he sometimes hesitates or chases you on foot instead.
 - **Grandma**: stands still and won't leave. Hold a weapon near her and she runs away from you.
   Scare her enough and she runs out the front door. Or find the **Teddy Bear** somewhere in the
   house and give it to her, and she happily walks out.
 - **The Hider**: an old to middle-aged man in a brown sweater and jeans, carrying a hatchet. He
-  hides in the darkest rooms and switches their lights off. Step into his room, even in the dark,
+  works out the darkest spot in the house (lights off, far from windows) and hides there. Step into his room, even in the dark,
   and he chases you down. Throw a **grenade** into his room from the doorway first.
 
 New, bigger waves keep coming after each cleared wave. Items spawn around the house: grenades,

@@ -229,3 +229,18 @@ input { font-family: inherit; user-select: text; -webkit-user-select: text; }
 #menu-status { min-height: 1.4em; font-size: clamp(12px, 2.6vh, 15px); color: var(--accent2); text-shadow: 0 1px 3px #000; }
 #menu-status.err { color: #ff8a8a; }
 .menu-buttons .btn:disabled { opacity: 0.6; }
+
+/* rounds / spectating / heartbeat roster */
+#roster { position: absolute; top: calc(100% + 18px); right: 0; display: flex; flex-direction: column; gap: 2px; align-items: flex-end; pointer-events: none; }
+#roster .ro { display: flex; align-items: center; gap: 5px; font-size: 11px; background: rgba(15, 10, 22, 0.6); padding: 2px 7px; border-radius: 8px; white-space: nowrap; }
+#roster .ro i { width: 7px; height: 7px; border-radius: 50%; background: #49c46b; display: block; }
+#roster .ro.down i { background: #e94b4b; }
+#roster .ro.spec i { background: #6fb6ff; }
+#roster .ro.lag i { background: #888; }
+#roster .ro.lag span { color: #aaa; }
+#spec-banner, #net-banner { position: absolute; left: 50%; top: calc(9vh + var(--sat)); transform: translateX(-50%); background: rgba(20, 40, 70, 0.8); border: 1px solid #6fb6ff88; color: #d6ecff; padding: 5px 12px; border-radius: 10px; font-size: clamp(11px, 2.4vh, 13px); display: none; text-align: center; max-width: 80vw; pointer-events: none; }
+#net-banner { top: auto; bottom: calc(22vh + var(--sab)); background: rgba(70, 30, 20, 0.85); border-color: #ff9a6a88; color: #ffe0d0; }
+#spec-banner.show, #net-banner.show { display: block; }
+#gameover { background: rgba(40, 0, 0, 0.6); z-index: 45; }
+#gameover .go-title { font-family: 'Creepster', 'Rubik', cursive; font-size: clamp(30px, 8vh, 54px); color: #ff6a6a; margin: 0 0 6px; }
+#gameover .go-sub { color: var(--muted); font-size: 14px; margin-top: -8px; }

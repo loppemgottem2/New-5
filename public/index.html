@@ -117,7 +117,10 @@
       <div id="server-chip"></div>
       <button class="btn small hud-btn" id="btn-settings-ig" aria-label="Settings">&#9881;</button>
       <div id="fps"></div>
+      <div id="roster"></div>
     </div>
+    <div id="spec-banner">Spectating: drag to look, joystick to fly, arrow button = up, sword = down. You'll be back in the next house.</div>
+    <div id="net-banner"></div>
     <div id="toasts"></div>
     <div id="labels"></div>
     <div id="prompt" class="prompt"><span class="pname"></span><span class="pbtn"></span></div>
@@ -135,7 +138,10 @@
       <div class="hotbar" id="hotbar"></div>
     </div>
     <div id="vignette"></div>
-    <div id="dead" class="overlay"><div><h1>You got knocked out!</h1><p id="dead-text">Respawning...</p></div></div>
+    <div id="dead" class="overlay"><div><h1>You got knocked out!</h1><p id="dead-text"></p></div></div>
+    <div id="gameover" class="overlay"><div class="panel confirm-panel"><h2 class="go-title">Game Over</h2>
+      <p id="gameover-text"></p><p class="go-sub">You were the only one left.</p>
+      <div class="confirm-btns"><button class="btn primary" id="btn-restart">Restart</button><button class="btn" id="btn-go-menu">Main Menu</button></div></div></div>
     <div id="inventory" class="overlay">
       <div class="panel inv-panel">
         <div class="panel-head"><h2>Backpack</h2><button class="btn small" id="btn-inv-close">Close</button></div>

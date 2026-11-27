@@ -4,7 +4,6 @@ import * as THREE from 'three';
 import { buildHumanoid, INTRUDER_LOOKS, animateRig, startAction, setHeld, flashRig, disposeRig } from './character.js';
 import { makeItemMesh } from './items.js';
 import { angDamp, damp, pick, rand, clamp, wrapAngle } from './util.js';
-import { EXIT_POINTS } from './world.js';
 import { sfx } from './audio.js';
 
 export const TYPES = {
@@ -38,25 +37,52 @@ const LINES = {
 
 function makeHatchet() {
   const g = new THREE.Group();
-  const wood = new THREE.MeshStandardMaterial({ color: '#7a5230', roughness: 0.8 });
-  const steel = new THREE.MeshStandardMaterial({ color: '#8f959c', roughness: 0.3, metalness: 0.85 });
-  wood.userData.shared = steel.userData.shared = true;
-  const h = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.022, 0.55, 8), wood);
-  h.position.y = 0.2; h.castShadow = true; g.add(h);
-  const b = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.12, 0.018), steel);
-  b.position.set(0.06, 0.44, 0); b.castShadow = true; g.add(b);
-  const e = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.15, 0.012), new THREE.MeshStandardMaterial({ color: '#d8dde2', metalness: 0.9, roughness: 0.2 }));
-  e.position.set(0.135, 0.44, 0); g.add(e);
+  const wood = new THREE.MeshStandardMaterial({ color: '#7a5230', roughness: 0.75 });
+  const grip = new THREE.MeshStandardMaterial({ color: '#2a1d14', roughness: 0.9 });
+  const steel = new THREE.MeshStandardMaterial({ color: '#7d848c', roughness: 0.35, metalness: 0.85 });
+  const edge = new THREE.MeshStandardMaterial({ color: '#dfe4ea', roughness: 0.15, metalness: 0.95 });
+  for (const m of [wood, grip, steel, edge]) m.userData.shared = true;
+  const add = (geo, mat, x, y, z) => { const o = new THREE.Mesh(geo, mat); o.position.set(x, y, z); o.castShadow = true; g.add(o); return o; };
+  // slightly curved handle in two pieces
+  const h1 = add(new THREE.CylinderGeometry(0.017, 0.021, 0.3, 10), wood, 0, 0.08, 0);
+  h1.rotation.x = 0.06;
+  add(new THREE.CylinderGeometry(0.016, 0.017, 0.3, 10), wood, 0, 0.37, 0.012);
+  add(new THREE.CylinderGeometry(0.023, 0.023, 0.13, 10), grip, 0, -0.01, 0);
+  add(new THREE.SphereGeometry(0.024, 10, 8), wood, 0, -0.08, 0).scale.set(1, 0.6, 1.2);
+  // axe head: profile in the y/z plane, extruded across x; the cutting edge points forward (+z)
+  const sh = new THREE.Shape();
+  sh.moveTo(-0.035, 0.03);
+  sh.lineTo(0.04, 0.035);
+  sh.quadraticCurveTo(0.09, 0.05, 0.135, 0.085);
+  sh.quadraticCurveTo(0.155, 0.0, 0.135, -0.085);
+  sh.quadraticCurveTo(0.09, -0.04, 0.04, -0.035);
+  sh.lineTo(-0.035, -0.03);
+  sh.lineTo(-0.035, 0.03);
+  const headGeo = new THREE.ExtrudeGeometry(sh, { depth: 0.02, bevelEnabled: true, bevelThickness: 0.006, bevelSize: 0.004, bevelSegments: 1 });
+  headGeo.translate(0, 0, -0.01);
+  const head = new THREE.Mesh(headGeo, steel);
+  // shape x -> item z (forward), shape y -> item y (up), extrusion -> item x
+  head.rotation.y = -Math.PI / 2;
+  head.position.set(0, 0.47, 0.0);
+  head.castShadow = true;
+  g.add(head);
+  // bright sharpened edge
+  const e = add(new THREE.BoxGeometry(0.03, 0.16, 0.012), edge, 0, 0.47, 0.142);
+  e.rotation.y = Math.PI / 2;
+  // poll (back of the head)
+  add(new THREE.BoxGeometry(0.04, 0.06, 0.04), steel, 0, 0.47, -0.04);
   return g;
 }
 
 export class Intruder {
-  constructor(game, id, type, x, z, rot = 0) {
+  constructor(game, id, type, x, z, rot = 0, diff = 0.5, y = 0) {
     this.game = game;
     this.id = id;
     this.type = type;
-    this.def = TYPES[type];
-    this.x = x; this.z = z; this.y = 0; this.vy = 0; this.rot = rot;
+    this.diff = clamp(diff, 0, 1);
+    this.def = this.makeStats(type, this.diff);
+    this.x = x; this.z = z; this.y = y; this.vy = 0; this.rot = rot;
+    this.fiddleT = rand(6, 16);
     this.kx = 0; this.kz = 0;
     this.hp = 100;
     this.state = type === 'grandma' ? 'stand' : type === 'hider' ? 'seek' : 'idle';
@@ -74,7 +100,7 @@ export class Intruder {
     this.exitIdx = 0;
     this.wander = null; this.wanderT = 0;
     // net interpolation targets
-    this.tx = x; this.tz = z; this.ty = 0; this.trot = rot;
+    this.tx = x; this.tz = z; this.ty = y; this.trot = rot;
     this.rig = buildHumanoid(INTRUDER_LOOKS[type]);
     if (type === 'hider') {
       this.rig.held = makeHatchet();
@@ -84,12 +110,23 @@ export class Intruder {
       this.rig.heldType = 'hatchet';
       this.rig.anim.hold = true;
     }
-    this.rig.root.position.set(x, 0, z);
+    this.rig.root.position.set(x, y, z);
     this.rig.root.rotation.y = rot;
     game.scene.add(this.rig.root);
   }
 
   get alive() { return !this.dead && !this.gone; }
+
+  /** Stats scale with difficulty (0 = clumsy, 1 = as tough as the original). */
+  makeStats(type, d) {
+    const base = TYPES[type];
+    if (type === 'grandpa') {
+      return { name: base.name, walk: base.walk, run: 3.1 + d * 1.0, sight: 10 + d * 6, punch: Math.round(6 + d * 4),
+        spread: 0.25 + (1 - d) * 1.6, power: 0.78 + d * 0.17, rest: 0.5 + (1 - d) * 2.0, pause: 0.12 + (1 - d) * 0.45 };
+    }
+    if (type === 'grandma') return { name: base.name, walk: base.walk, run: 2.4 + d * 0.7, scareRate: 34 - d * 12 };
+    return { name: base.name, walk: base.walk, run: 3.7 + d * 0.9, dmg: Math.round(17 + d * 8), notice: 1.6 + d * 0.8, cd: 1.15 + (1 - d) * 0.6 };
+  }
 
   say(kind, chance = 1) {
     if (Math.random() > chance) return;
@@ -114,6 +151,7 @@ export class Intruder {
     const w = this.game.world;
     const out = [];
     for (const p of this.game.aiPlayers()) {
+      if (Math.abs((p.y || 0) - this.y) > 1.6) continue;
       const dx = p.x - this.x, dz = p.z - this.z;
       const d = Math.hypot(dx, dz);
       const r = w.isDark(p.x, p.z) && !p.flashlight ? darkRange : range;
@@ -122,7 +160,7 @@ export class Intruder {
         const fwdA = Math.atan2(dx, dz);
         if (Math.abs(wrapAngle(fwdA - this.rot)) > fov / 2) continue;
       }
-      if (w.losBlocked(this.x, this.z, p.x, p.z, 1.3)) continue;
+      if (w.losBlocked(this.x, this.z, p.x, p.z, 1.3, this.y)) continue;
       out.push({ p, d });
     }
     out.sort((a, b) => a.d - b.d);
@@ -133,7 +171,8 @@ export class Intruder {
     return this.game.aiPlayers().find((p) => p.id === this.target) || null;
   }
   canSee(p) {
-    return !this.game.world.losBlocked(this.x, this.z, p.x, p.z, 1.3);
+    if (Math.abs((p.y || 0) - this.y) > 1.6) return false;
+    return !this.game.world.losBlocked(this.x, this.z, p.x, p.z, 1.3, this.y);
   }
 
   /** Follow a navmesh path towards (gx, gz). Returns true when arrived. */
@@ -251,6 +290,7 @@ export class Intruder {
     else this.updateHider(dt);
     this.physics(dt);
     this.openDoors();
+    this.fiddle(dt);
   }
 
   physics(dt) {
@@ -268,6 +308,7 @@ export class Intruder {
     }
     if (this.alive) {
       for (const pl of this.game.aiPlayers()) {
+        if (Math.abs((pl.y || 0) - this.y) > 1.5) continue;
         const ox = this.x - pl.x, oz = this.z - pl.z;
         const d = Math.hypot(ox, oz);
         if (d < 0.62 && d > 1e-4) { dx += (ox / d) * (0.62 - d) * 0.5; dz += (oz / d) * (0.62 - d) * 0.5; }
@@ -308,6 +349,28 @@ export class Intruder {
     }
   }
 
+  /** Now and then flip a nearby door or light switch (more often on higher difficulty). */
+  fiddle(dt) {
+    this.fiddleT -= dt;
+    if (this.fiddleT > 0) return;
+    this.fiddleT = rand(7, 20) / (0.5 + this.diff);
+    if (this.type === 'hider' && this.state === 'chase') return;
+    const chance = (this.type === 'grandma' ? 0.12 : 0.22) + this.diff * 0.4;
+    if (Math.random() > chance) return;
+    let best = null, bd = 1.6;
+    for (const it of this.game.world.inter.values()) {
+      if (it.kind !== 'door' && it.kind !== 'switch') continue;
+      if (Math.abs(it.pos.y - (this.y + 1.15)) > 1.0) continue;
+      const d = Math.hypot(it.pos.x - this.x, it.pos.z - this.z);
+      if (d < bd) { bd = d; best = it; }
+    }
+    if (!best) return;
+    // the hider only ever turns lights off
+    if (this.type === 'hider' && (best.kind !== 'switch' || !best.open)) return;
+    this.face(best.pos.x, best.pos.z, 1, 30);
+    this.game.hostSetInter(best.id, !best.open);
+  }
+
   randomRoomPoint(excludeRooms = []) {
     const w = this.game.world;
     const rooms = w.rooms.filter((r) => !excludeRooms.includes(r.id));
@@ -325,7 +388,7 @@ export class Intruder {
     let tVis = false, tDist = 99;
     if (this.target && tgt) {
       tDist = Math.hypot(tgt.x - this.x, tgt.z - this.z);
-      tVis = tDist < 18 && this.canSee(tgt);
+      tVis = tDist < this.def.sight + 2 && this.canSee(tgt);
       if (tVis) { this.lastSeenT = 0; this.lastKnown = { x: tgt.x, z: tgt.z }; }
     }
     const lose = () => { this.target = null; this.dropFurniture(); this.state = 'idle'; this.say('idle', 0.6); };
@@ -338,7 +401,7 @@ export class Intruder {
         if (this.bubbleT <= 0) { this.say('idle', 0.4); this.bubbleT = rand(8, 15); }
         if (this.thinkT <= 0) {
           this.thinkT = 0.25;
-          const v = this.visiblePlayers(16, 7, Math.PI * 0.85);
+          const v = this.visiblePlayers(this.def.sight, 7, Math.PI * 0.85);
           if (v.length) {
             this.target = v[0].p.id; this.lastSeenT = 0; this.lastKnown = { x: v[0].p.x, z: v[0].p.z };
             this.state = this.furn ? 'carry' : 'fetch';
@@ -386,6 +449,8 @@ export class Intruder {
         if (!this.target || this.lastSeenT > 9) { lose(); break; }
         if (tVis && tDist < 10 && tDist > 1.2 && this.cd <= 0) {
           this.stop();
+          // sometimes he hesitates before throwing
+          if (Math.random() < this.def.pause) { this.cd = rand(0.6, 1.6); break; }
           this.state = 'windup'; this.timer = 0; this.act('throw');
           if (Math.random() < 0.5) this.say('throw');
         } else if (tVis && tDist <= 1.2) {
@@ -402,13 +467,17 @@ export class Intruder {
         if (this.timer > 0.27) {
           if (this.furn && tgt) this.throwFurniture(tgt);
           this.carry = false;
-          this.state = 'recover'; this.timer = 0; this.cd = 0.4;
+          this.state = 'recover'; this.timer = 0; this.cd = 0.4 + rand(0, this.def.rest * 0.5);
         }
         break;
       }
       case 'recover': {
         this.stop();
-        if (this.timer > 0.5) { this.state = 'fetch'; this.path = null; }
+        if (this.timer > 0.5 + rand(0, this.def.rest) * 0.02 + this.def.rest * 0.5) {
+          // not always straight back to throwing: sometimes chase on foot for a bit
+          if (Math.random() < this.def.pause) { this.state = 'chase'; this.timer = -rand(1, 3); } else this.state = 'fetch';
+          this.path = null;
+        }
         break;
       }
       case 'chase': {
@@ -417,13 +486,13 @@ export class Intruder {
           this.stop();
           this.face(tgt.x, tgt.z, dt, 14);
           if (this.cd <= 0) {
-            this.act('punch'); this.cd = 1.1;
-            this.pendingHit = { t: 0.15, dmg: 10, range: 1.7 };
+            this.act('punch'); this.cd = 1.1 + (1 - this.diff) * 0.5;
+            this.pendingHit = { t: 0.15, dmg: this.def.punch, range: 1.7 };
           }
         } else {
           this.navTo(this.lastKnown.x, this.lastKnown.z, this.def.run, dt, 0.5);
         }
-        if (this.timer > 1.5) {
+        if (this.timer > 1.5 + (1 - this.diff) * 1.5) {
           this.timer = 0;
           const f = this.findFurniture();
           if (f) { this.reserve = f; this.state = 'fetch'; this.path = null; }
@@ -453,13 +522,16 @@ export class Intruder {
     const fwdx = Math.sin(this.rot), fwdz = Math.cos(this.rot);
     const sx = this.x + fwdx * 0.4, sz = this.z + fwdz * 0.4, sy = this.y + 2.0;
     // lead the target a little
-    const lead = 0.25;
-    const tx = tgt.x + (tgt.vx || 0) * lead, tz = tgt.z + (tgt.vz || 0) * lead;
+    const lead = 0.25 * this.diff;
+    // random aim spread (worse on lower difficulty)
+    const sa = rand(0, Math.PI * 2), sr = rand(0, 1) * this.def.spread;
+    const tx = tgt.x + (tgt.vx || 0) * lead + Math.cos(sa) * sr, tz = tgt.z + (tgt.vz || 0) * lead + Math.sin(sa) * sr;
     const dx = tx - sx, dz = tz - sz;
     const d = Math.max(0.5, Math.hypot(dx, dz));
-    const vh = clamp(7 + d * 0.8, 8, 15);
+    // random throw strength, a little weaker than before
+    const vh = clamp(7 + d * 0.8, 8, 15) * clamp(this.def.power + rand(-0.08, 0.06), 0.6, 1.0);
     const t = d / vh;
-    const ty = (tgt.y || 0) + 0.9;
+    const ty = (tgt.y || 0) + 0.9 + rand(-0.3, 0.3) * (1 - this.diff);
     const vy = (ty - sy + 0.5 * 9.8 * t * t) / t;
     f.state = 'flying'; f.carrier = null; f.hit = false;
     f.x = sx; f.z = sz; f.y = sy - f.h / 2;
@@ -496,7 +568,7 @@ export class Intruder {
       }
       case 'flee': {
         if (threat) {
-          this.scare += 24 * dt;
+          this.scare += this.def.scareRate * dt;
           this.threatT = 0;
           if (!this.fleeGoal || this.timer > 2.5 || Math.hypot(this.fleeGoal.x - threat.p.x, this.fleeGoal.z - threat.p.z) < 4) {
             this.fleeGoal = this.pickFleePoint(threat.p);
@@ -523,12 +595,18 @@ export class Intruder {
         break;
       }
       case 'leave': {
-        const pt = EXIT_POINTS[this.exitIdx];
+        const pts = g.world.exitPoints;
+        const pt = pts[Math.min(this.exitIdx, pts.length - 1)];
         const sp = this.happy ? this.def.walk : this.def.run;
-        if (this.navTo(pt.x, pt.z, sp, dt, 99, 0.45)) {
+        let arrived;
+        if (pt.direct) {
+          arrived = Math.hypot(pt.x - this.x, pt.z - this.z) < 0.45;
+          if (!arrived) this.steer(pt.x, pt.z, sp, dt);
+        } else arrived = this.navTo(pt.x, pt.z, sp, dt, 99, 0.45);
+        if (arrived) {
           this.exitIdx++;
           this.path = null;
-          if (this.exitIdx >= EXIT_POINTS.length) {
+          if (this.exitIdx >= pts.length) {
             this.gone = true;
             g.hostIntruderDown(this, this.happy ? 'teddy' : 'scared');
           }
@@ -561,24 +639,23 @@ export class Intruder {
   }
 
   // ---------------- HIDER
+  /** Find the darkest spot in the house (lights off, far from windows) away from players. */
   chooseHideRoom() {
     const w = this.game.world;
     const players = this.game.aiPlayers();
-    const occupied = new Set(players.map((p) => w.roomAt(p.x, p.z)?.id).filter(Boolean));
-    let rooms = w.rooms.filter((r) => !occupied.has(r.id) && r.id !== 'hall');
-    if (!rooms.length) rooms = w.rooms.filter((r) => r.id !== 'hall');
-    // darkest first: lights off, few windows
-    rooms.sort((a, b) => ((a.on ? 10 : 0) + a.windows + Math.random() * 1.5) - ((b.on ? 10 : 0) + b.windows + Math.random() * 1.5));
-    const room = rooms[0];
-    this.hideRoom = room;
-    const spots = room.hide.filter((s) => w.nav.isFreeWorld(s.x, s.z));
-    this.hideSpot = spots.length ? pick(spots) : w.nav.randomPointIn(room.rect, 0.5);
+    const exclude = new Set(players.filter((p) => w.onUnitFloor(p.y || 0)).map((p) => w.roomAt(p.x, p.z)?.id).filter(Boolean));
+    for (const o of this.game.intruders.values()) if (o !== this && o.type === 'hider' && o.hideRoom && o.alive) exclude.add(o.hideRoom.id);
+    let best = w.darkestSpot(exclude);
+    if (!best) best = w.darkestSpot(new Set());
+    this.hideRoom = best.room;
+    this.hideSpot = { x: best.x, z: best.z };
   }
 
   playerInHideRoom() {
     if (!this.hideRoom) return null;
     const r = this.hideRoom.rect;
     for (const p of this.game.aiPlayers()) {
+      if (Math.abs((p.y || 0) - this.y) > 1.6) continue;
       if (p.x > r.x0 + 0.12 && p.x < r.x1 - 0.12 && p.z > r.z0 + 0.12 && p.z < r.z1 - 0.12) return p;
     }
     return null;
@@ -626,7 +703,7 @@ export class Intruder {
           this.thinkT = 0.15;
           const p = this.playerInHideRoom();
           if (p) { this.startChase(p); break; }
-          const v = this.visiblePlayers(2.4, 2.4);
+          const v = this.visiblePlayers(this.def.notice, this.def.notice);
           if (v.length) { this.startChase(v[0].p); break; }
           // if someone turns the light on in his room from outside, go turn it off again
           if (this.hideRoom.on && this.timer > 1.5) { this.state = 'lightsOff'; this.path = null; this.crouch = 0; }
@@ -643,8 +720,8 @@ export class Intruder {
           this.stop();
           this.face(tgt.x, tgt.z, dt, 16);
           if (this.cd <= 0) {
-            this.act('axe'); this.cd = 1.15;
-            this.pendingHit = { t: 0.26, dmg: 25, range: 1.95 };
+            this.act('axe'); this.cd = this.def.cd;
+            this.pendingHit = { t: 0.26, dmg: this.def.dmg, range: 1.95 };
           }
         } else {
           this.navTo(this.lastKnown.x, this.lastKnown.z, this.def.run, dt, 0.4);

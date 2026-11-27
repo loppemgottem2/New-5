@@ -129,7 +129,9 @@ export class HUD {
       el.addEventListener('lostpointercapture', u);
     };
     hold($('btn-attack'), () => { this.input.attack = true; this.input.attackPressed = true; }, () => { this.input.attack = false; });
-    hold($('btn-jump'), () => { this.input.jump = true; });
+    hold($('btn-jump'), () => { this.input.jump = true; this.input.jumpHeld = true; }, () => { this.input.jumpHeld = false; });
+    $('btn-restart').addEventListener('click', () => this.onRestart?.());
+    $('btn-go-menu').addEventListener('click', () => this.onMenu?.());
     const prompt = $('prompt');
     prompt.addEventListener('pointerdown', (e) => {
       e.preventDefault(); e.stopPropagation();
@@ -148,7 +150,7 @@ export class HUD {
       if (!this.enabled || e.target.tagName === 'INPUT') return;
       const k = e.key.toLowerCase();
       this.keys.add(k);
-      if (k === ' ') this.input.jump = true;
+      if (k === ' ') { this.input.jump = true; this.input.jumpHeld = true; }
       if (k === 'f') { this.input.attack = true; this.input.attackPressed = true; }
       if (k === 'e' && this.promptTarget) this.onPrompt?.(this.promptTarget);
       if (k >= '1' && k <= '5') this.onSlot?.(Number(k) - 1);
@@ -159,6 +161,7 @@ export class HUD {
       const k = e.key.toLowerCase();
       this.keys.delete(k);
       if (k === 'f') this.input.attack = false;
+      if (k === ' ') this.input.jumpHeld = false;
       this.updateKeys();
     });
   }
@@ -184,7 +187,7 @@ export class HUD {
   setEnabled(on) {
     this.enabled = on;
     if (!on) {
-      this.input.mx = this.input.my = 0; this.input.attack = false;
+      this.input.mx = this.input.my = 0; this.input.attack = false; this.input.jumpHeld = false;
       this.looks.clear(); this.joy.id = null; this.restJoy();
       this.keys.clear();
       this.hidePrompt();
@@ -326,6 +329,36 @@ export class HUD {
   showDead(show, text) {
     $('dead').classList.toggle('show', show);
     if (text) $('dead-text').textContent = text;
+  }
+
+  showGameOver(show, text) {
+    $('gameover').classList.toggle('show', show);
+    if (text !== undefined) $('gameover-text').textContent = text;
+  }
+  showSpectate(show) { $('spec-banner').classList.toggle('show', show); }
+  setBanner(text) {
+    const el = $('net-banner');
+    if (!text) { el.classList.remove('show'); return; }
+    el.textContent = text;
+    el.classList.add('show');
+  }
+  /** rows: [{name, st: 'alive'|'down'|'spec'|'lag'}] */
+  setRoster(rows) {
+    const el = $('roster');
+    const key = JSON.stringify(rows);
+    if (key === this._roster) return;
+    this._roster = key;
+    el.innerHTML = '';
+    const label = { alive: 'alive', down: 'down', spec: 'spectating', lag: 'no heartbeat' };
+    for (const r of rows) {
+      const d = document.createElement('div');
+      d.className = 'ro ' + r.st;
+      const dot = document.createElement('i');
+      const nm = document.createElement('span');
+      nm.textContent = `${r.name} - ${label[r.st] || r.st}`;
+      d.append(dot, nm);
+      el.appendChild(d);
+    }
   }
 
   toast(text, cls = '', dur = 2600) {
