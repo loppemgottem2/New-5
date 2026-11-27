@@ -73,16 +73,17 @@ export class HUD {
       if (!this.enabled) return;
       if (e.pointerId === this.joy.id) {
         this.joy.lx = e.clientX; this.joy.ly = e.clientY;
-        let dx = e.clientX - this.joy.cx, dy = e.clientY - this.joy.cy;
+        const dx = e.clientX - this.joy.cx, dy = e.clientY - this.joy.cy;
         const d = Math.hypot(dx, dy);
         const r = this.joy.r;
-        if (d > r) { dx *= r / d; dy *= r / d; }
-        knob.style.transform = `translate(${dx}px, ${dy}px)`;
+        const ux = d > 1e-6 ? dx / d : 0, uy = d > 1e-6 ? dy / d : 0; // direction (unit vector)
+        const kd = Math.min(d, r);
+        knob.style.transform = `translate(${ux * kd}px, ${uy * kd}px)`;
         const m = Math.min(1, d / r);
         const dead = 0.12;
-        const s = m < dead ? 0 : (m - dead) / (1 - dead);
-        this.input.mx = d > 0 ? (dx / Math.max(d, 1e-6)) * s : 0;
-        this.input.my = d > 0 ? (dy / Math.max(d, 1e-6)) * s : 0;
+        const s = m < dead ? 0 : Math.min(1, (m - dead) / (0.92 - dead)); // full strength a bit before the edge
+        this.input.mx = ux * s;
+        this.input.my = uy * s;
         return;
       }
       const lp = this.looks.get(e.pointerId);

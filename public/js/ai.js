@@ -89,7 +89,7 @@ export class Intruder {
     this.dead = false; this.deadT = 0; this.removed = false; this.gone = false;
     this.path = null; this.pi = 0; this.repathT = 0; this.goal = null;
     this.moveSpeed = 0; this.animSpeed = 0;
-    this.target = null; this.lastSeenT = 99; this.lastKnown = { x, z };
+    this.target = null; this.lastSeenT = 99; this.lastKnown = { x, z, y }; this.stairMode = null;
     this.cd = 0; this.timer = 0; this.thinkT = 0; this.furn = null;
     this.scare = 0; this.threatT = 0; this.hideRoom = null; this.hideSpot = null;
     this.crouch = 0; this.carry = false; this.cower = false; this.teddy = false; this.happy = false;
@@ -154,7 +154,7 @@ export class Intruder {
       if (Math.abs((p.y || 0) - this.y) > 1.6) continue;
       const dx = p.x - this.x, dz = p.z - this.z;
       const d = Math.hypot(dx, dz);
-      const r = w.isDark(p.x, p.z) && !p.flashlight ? darkRange : range;
+      const r = w.isDark(p.x, p.z, p.y || 0) && !p.flashlight ? darkRange : range;
       if (d > r) continue;
       if (fov < Math.PI * 2 && d > 3) {
         const fwdA = Math.atan2(dx, dz);
@@ -176,12 +176,41 @@ export class Intruder {
   }
 
   /** Follow a navmesh path towards (gx, gz). Returns true when arrived. */
-  navTo(gx, gz, speed, dt, repathEvery = 0.8, arriveDist = 0.35) {
+  /** Navigate to (gx, gz) on floor gLevel (default: current floor), taking the stairs if needed. */
+  navTo(gx, gz, speed, dt, repathEvery = 0.8, arriveDist = 0.35, gLevel) {
     const w = this.game.world;
+    const myL = w.levelOf(this.y);
+    if (gLevel === undefined || gLevel === null) gLevel = myL;
+    if (this.stairMode) {
+      const sm = this.stairMode;
+      const end = sm.dir > 0 ? sm.st.top : sm.st.bottom;
+      sm.t += dt;
+      this.steer(end.x, end.z, Math.min(speed, 2.6), dt);
+      if ((Math.hypot(end.x - this.x, end.z - this.z) < 0.4 && w.levelOf(this.y) === sm.to) || sm.t > 8) {
+        this.stairMode = null; this.path = null;
+      }
+      return false;
+    }
+    if (gLevel !== myL && w.stairs.length) {
+      const st = w.stairs[0];
+      const entry = gLevel > myL ? st.bottom : st.top;
+      if (Math.hypot(entry.x - this.x, entry.z - this.z) < 0.45) {
+        this.stairMode = { st, dir: gLevel > myL ? 1 : -1, to: gLevel, t: 0 };
+        this.path = null;
+        return false;
+      }
+      this.navLevel(entry.x, entry.z, speed, dt, repathEvery, 0.3, myL);
+      return false;
+    }
+    return this.navLevel(gx, gz, speed, dt, repathEvery, arriveDist, myL);
+  }
+  navLevel(gx, gz, speed, dt, repathEvery, arriveDist, level) {
+    const w = this.game.world;
+    const nav = w.navs[level] || w.nav;
     this.repathT -= dt;
     const goalMoved = !this.goal || Math.hypot(this.goal.x - gx, this.goal.z - gz) > 0.6;
     if (!this.path || (goalMoved && this.repathT <= 0) || this.repathT < -4) {
-      this.path = w.nav.findPath(this.x, this.z, gx, gz);
+      this.path = nav.findPath(this.x, this.z, gx, gz);
       this.pi = 0;
       this.goal = { x: gx, z: gz };
       this.repathT = repathEvery;
@@ -339,7 +368,7 @@ export class Intruder {
     if (this.moveSpeed < 0.3) return;
     const w = this.game.world;
     for (const it of w.inter.values()) {
-      if (it.kind !== 'door' || it.open) continue;
+      if (it.kind !== 'door' || it.open || Math.abs(it.pos.y - (this.y + 1.15)) > 1.0) continue;
       const d = Math.hypot(it.pos.x - this.x, it.pos.z - this.z);
       if (d < 1.05) {
         // only if heading roughly toward the door
@@ -375,12 +404,13 @@ export class Intruder {
     const w = this.game.world;
     const rooms = w.rooms.filter((r) => !excludeRooms.includes(r.id));
     const r = pick(rooms.length ? rooms : w.rooms);
-    return w.nav.randomPointIn(r.rect, 0.45);
+    const p = (w.navs[r.level] || w.nav).randomPointIn(r.rect, 0.45);
+    return { x: p.x, z: p.z, level: r.level || 0 };
   }
 
   // ---------------- GRANDPA
   updateGrandpa(dt) {
-    const g = this.game;
+    const g = this.game, w = g.world;
     const tgt = this.targetPlayer();
     if (tgt && tgt.dead) { this.target = null; }
     if (this.target && (!tgt || tgt.dead)) { this.target = null; }
@@ -389,7 +419,7 @@ export class Intruder {
     if (this.target && tgt) {
       tDist = Math.hypot(tgt.x - this.x, tgt.z - this.z);
       tVis = tDist < this.def.sight + 2 && this.canSee(tgt);
-      if (tVis) { this.lastSeenT = 0; this.lastKnown = { x: tgt.x, z: tgt.z }; }
+      if (tVis) { this.lastSeenT = 0; this.lastKnown = { x: tgt.x, z: tgt.z, y: tgt.y || 0 }; }
     }
     const lose = () => { this.target = null; this.dropFurniture(); this.state = 'idle'; this.say('idle', 0.6); };
     switch (this.state) {
@@ -397,13 +427,13 @@ export class Intruder {
         this.carry = !!this.furn;
         this.wanderT -= dt;
         if (!this.wander || this.wanderT <= 0) { this.wander = this.randomRoomPoint(); this.wanderT = rand(5, 9); this.path = null; }
-        if (this.navTo(this.wander.x, this.wander.z, this.def.walk, dt, 99)) { this.stop(); }
+        if (this.navTo(this.wander.x, this.wander.z, this.def.walk, dt, 99, 0.35, this.wander.level)) { this.stop(); }
         if (this.bubbleT <= 0) { this.say('idle', 0.4); this.bubbleT = rand(8, 15); }
         if (this.thinkT <= 0) {
           this.thinkT = 0.25;
           const v = this.visiblePlayers(this.def.sight, 7, Math.PI * 0.85);
           if (v.length) {
-            this.target = v[0].p.id; this.lastSeenT = 0; this.lastKnown = { x: v[0].p.x, z: v[0].p.z };
+            this.target = v[0].p.id; this.lastSeenT = 0; this.lastKnown = { x: v[0].p.x, z: v[0].p.z, y: v[0].p.y || 0 };
             this.state = this.furn ? 'carry' : 'fetch';
             this.path = null;
             this.say('alert');
@@ -457,7 +487,7 @@ export class Intruder {
           // too close: back off a bit
           this.steer(this.x - (tgt.x - this.x), this.z - (tgt.z - this.z), this.def.run * 0.6, dt);
         } else {
-          this.navTo(this.lastKnown.x, this.lastKnown.z, this.def.run * 0.92, dt, 0.6);
+          this.navTo(this.lastKnown.x, this.lastKnown.z, this.def.run * 0.92, dt, 0.6, 0.35, w.levelOf(this.lastKnown.y ?? this.y));
         }
         break;
       }
@@ -481,20 +511,20 @@ export class Intruder {
         break;
       }
       case 'chase': {
+        // Grandpa never hits you himself: he keeps his distance and looks for something to throw
         if (!this.target || this.lastSeenT > 10) { lose(); break; }
-        if (tgt && tDist < 1.35) {
+        if (tgt && tVis && tDist < 3.2) {
+          this.steer(this.x - (tgt.x - this.x), this.z - (tgt.z - this.z), this.def.run * 0.7, dt);
+          if (this.bubbleT <= 0) { this.say('alert', 0.5); this.bubbleT = rand(4, 8); }
+        } else if (tgt && tVis && tDist < 6) {
           this.stop();
-          this.face(tgt.x, tgt.z, dt, 14);
-          if (this.cd <= 0) {
-            this.act('punch'); this.cd = 1.1 + (1 - this.diff) * 0.5;
-            this.pendingHit = { t: 0.15, dmg: this.def.punch, range: 1.7 };
-          }
+          this.face(tgt.x, tgt.z, dt, 8);
         } else {
-          this.navTo(this.lastKnown.x, this.lastKnown.z, this.def.run, dt, 0.5);
+          this.navTo(this.lastKnown.x, this.lastKnown.z, this.def.run * 0.8, dt, 0.5, 0.35, this.game.world.levelOf(this.lastKnown.y ?? this.y));
         }
-        if (this.timer > 1.5 + (1 - this.diff) * 1.5) {
+        if (this.timer > 0.8 + (1 - this.diff) * 1.2) {
           this.timer = 0;
-          const f = this.findFurniture();
+          const f = this.findFurniture(22);
           if (f) { this.reserve = f; this.state = 'fetch'; this.path = null; }
         }
         break;
@@ -503,10 +533,10 @@ export class Intruder {
     }
   }
 
-  findFurniture() {
-    let best = null, bd = 13;
+  findFurniture(maxD = 13) {
+    let best = null, bd = maxD;
     for (const f of this.game.world.furniture) {
-      if (f.state !== 'rest') continue;
+      if (f.state !== 'rest' || Math.abs(f.y - this.y) > 1.2) continue;
       let taken = false;
       for (const o of this.game.intruders.values()) if (o !== this && o.reserve === f) taken = true;
       if (taken) continue;
@@ -584,7 +614,7 @@ export class Intruder {
           break;
         }
         if (this.fleeGoal) {
-          const arrived = this.navTo(this.fleeGoal.x, this.fleeGoal.z, this.def.run, dt, 99, 0.5);
+          const arrived = this.navTo(this.fleeGoal.x, this.fleeGoal.z, this.def.run, dt, 99, 0.5, this.fleeGoal.level);
           if (arrived) {
             this.stop();
             this.cower = !!threat;
@@ -602,7 +632,7 @@ export class Intruder {
         if (pt.direct) {
           arrived = Math.hypot(pt.x - this.x, pt.z - this.z) < 0.45;
           if (!arrived) this.steer(pt.x, pt.z, sp, dt);
-        } else arrived = this.navTo(pt.x, pt.z, sp, dt, 99, 0.45);
+        } else arrived = this.navTo(pt.x, pt.z, sp, dt, 99, 0.45, 0);
         if (arrived) {
           this.exitIdx++;
           this.path = null;
@@ -643,7 +673,7 @@ export class Intruder {
   chooseHideRoom() {
     const w = this.game.world;
     const players = this.game.aiPlayers();
-    const exclude = new Set(players.filter((p) => w.onUnitFloor(p.y || 0)).map((p) => w.roomAt(p.x, p.z)?.id).filter(Boolean));
+    const exclude = new Set(players.map((p) => w.roomAt(p.x, p.z, p.y || 0)?.id).filter(Boolean));
     for (const o of this.game.intruders.values()) if (o !== this && o.type === 'hider' && o.hideRoom && o.alive) exclude.add(o.hideRoom.id);
     let best = w.darkestSpot(exclude);
     if (!best) best = w.darkestSpot(new Set());
@@ -670,7 +700,7 @@ export class Intruder {
         this.crouch = 0;
         if (!this.hideRoom) { this.chooseHideRoom(); this.path = null; }
         const s = this.hideSpot;
-        if (this.navTo(s.x, s.z, this.def.walk, dt, 99, 0.35)) {
+        if (this.navTo(s.x, s.z, this.def.walk, dt, 99, 0.35, this.hideRoom.level || 0)) {
           this.stop();
           if (this.hideRoom.on) {
             this.state = 'lightsOff'; this.path = null;
@@ -680,13 +710,13 @@ export class Intruder {
         }
         // someone barged in while walking there
         const intruderP = this.playerInHideRoom();
-        if (intruderP && w.roomAt(this.x, this.z) === this.hideRoom) this.startChase(intruderP);
+        if (intruderP && w.roomAt(this.x, this.z, this.y) === this.hideRoom) this.startChase(intruderP);
         break;
       }
       case 'lightsOff': {
         const sp = this.hideRoom.switchPos;
         const tx = sp.x + sp.nx * 0.55, tz = sp.z + sp.nz * 0.55;
-        if (this.navTo(tx, tz, this.def.walk, dt, 99, 0.4)) {
+        if (this.navTo(tx, tz, this.def.walk, dt, 99, 0.4, this.hideRoom.level || 0)) {
           this.stop();
           g.hostSetInter('sw_' + this.hideRoom.id, false);
           this.state = 'seek'; this.path = null;
@@ -715,7 +745,7 @@ export class Intruder {
         if (!tgt) { this.state = 'seek'; this.hideRoom = null; break; }
         const d = Math.hypot(tgt.x - this.x, tgt.z - this.z);
         const vis = this.canSee(tgt);
-        if (vis) { this.lastSeenT = 0; this.lastKnown = { x: tgt.x, z: tgt.z }; }
+        if (vis) { this.lastSeenT = 0; this.lastKnown = { x: tgt.x, z: tgt.z, y: tgt.y || 0 }; }
         if (d < 1.45 && vis) {
           this.stop();
           this.face(tgt.x, tgt.z, dt, 16);
@@ -724,7 +754,7 @@ export class Intruder {
             this.pendingHit = { t: 0.26, dmg: this.def.dmg, range: 1.95 };
           }
         } else {
-          this.navTo(this.lastKnown.x, this.lastKnown.z, this.def.run, dt, 0.4);
+          this.navTo(this.lastKnown.x, this.lastKnown.z, this.def.run, dt, 0.4, 0.35, w.levelOf(this.lastKnown.y ?? this.y));
         }
         if (this.lastSeenT > 6 && !this.playerInHideRoom()) {
           this.state = 'seek'; this.hideRoom = null; this.target = null; this.path = null;
@@ -743,7 +773,7 @@ export class Intruder {
     this.state = 'chase';
     this.target = p.id;
     this.lastSeenT = 0;
-    this.lastKnown = { x: p.x, z: p.z };
+    this.lastKnown = { x: p.x, z: p.z, y: p.y || 0 };
     this.crouch = 0;
     this.path = null;
   }

@@ -575,7 +575,11 @@ export function animateRig(rig, dt) {
     if (!a.hold) { rsx = fpBase - sw * amp * 0.1; rex = -0.5; rsz = -0.1; }
   }
   if (rig.held && rig.heldType !== 'hatchet') rig.held.rotation.x = a.fp ? Math.PI / 2 + 1.25 : Math.PI / 2;
-  if (a.carry) { lsx = rsx = -2.85; lex = rex = -0.35; lsz = 0.15; rsz = -0.15; }
+  if (a.carry) {
+    // arms up, a little wider, back straight so the furniture rests in the hands
+    lsx = rsx = -2.95; lex = rex = -0.25; lsz = 0.32; rsz = -0.32;
+    spineX = 0.02; headX = -0.15;
+  }
   if (a.crouch > 0.5 && !a.action) { lsx = rsx = -0.7; lex = rex = -1.0; }
 
   // actions

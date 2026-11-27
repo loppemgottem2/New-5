@@ -13,6 +13,18 @@ const SUN_H = (() => { const x = -0.55, z = 0.78, l = Math.hypot(x, z); return {
 
 const WALL_T = 0.15;
 
+/** Split rect r into up to 4 rects that leave out the hole h. */
+function cutRect(r, h) {
+  if (!h || h.x1 <= r.x0 || h.x0 >= r.x1 || h.z1 <= r.z0 || h.z0 >= r.z1) return [r];
+  const out = [];
+  if (h.x0 > r.x0) out.push({ x0: r.x0, x1: h.x0, z0: r.z0, z1: r.z1 });
+  if (h.x1 < r.x1) out.push({ x0: h.x1, x1: r.x1, z0: r.z0, z1: r.z1 });
+  const xa = Math.max(r.x0, h.x0), xb = Math.min(r.x1, h.x1);
+  if (h.z0 > r.z0) out.push({ x0: xa, x1: xb, z0: r.z0, z1: h.z0 });
+  if (h.z1 < r.z1) out.push({ x0: xa, x1: xb, z0: h.z1, z1: r.z1 });
+  return out;
+}
+
 // ---------- procedural textures
 function canvasTex(w, h, draw, repeat = [1, 1]) {
   const c = document.createElement('canvas');
@@ -543,6 +555,8 @@ export class World {
     this.outsideItems = [];
     this.windows = [];
     this.exitPoints = [];
+    this.stairs = [];
+    this.hole = null;
   }
 
   buildHouse(spec) {
@@ -567,7 +581,8 @@ export class World {
       this.unitBase = floor * FLOOR_H;
       Object.assign(HOUSE, {
         x0: L.x0, x1: L.x1, z0: L.z0, z1: L.z1, wallH: L.wallH, kind: this.houseSpec.kind, floor, duplex,
-        top: duplex ? FLOOR_H + L.wallH : L.wallH,
+        top: duplex ? FLOOR_H + L.wallH : L.upper ? L.upper.base + L.upper.wallH : L.wallH,
+        stories: L.upper ? 2 : duplex ? 2 : 1,
         name: duplex ? (floor ? 'Duplex apartment (upstairs)' : 'Duplex apartment (downstairs)') : L.name,
       });
       this.hroot = new THREE.Group();
@@ -583,9 +598,26 @@ export class World {
       };
       // ---- your unit (furnished)
       this.cur = this.uroot; this.yb = this.unitBase; this.unitBuild = true;
-      this.buildUnit(L, true, duplex && floor === 0);
+      this.levels = [{ base: this.unitBase, wallH: L.wallH }];
+      this.hole = L.upper ? L.upper.hole : null;
+      this.buildUnit(L, true, duplex && floor === 0, 0, !!L.upper);
       L.furnish(this);
       this.buildDoors(L.doors);
+      if (L.upper) {
+        // second story (mansion)
+        const U = L.upper;
+        const ug = new THREE.Group();
+        ug.position.y = U.base;
+        this.uroot.add(ug);
+        this.hroot.updateMatrixWorld(true);
+        this.cur = ug; this.yb = U.base;
+        this.levels.push({ base: U.base, wallH: U.wallH });
+        this.buildUnit({ ...L, ...U, x0: L.x0, x1: L.x1, z0: L.z0, z1: L.z1 }, true, false, 1, true);
+        U.furnish(this);
+        this.buildDoors(U.doors);
+        this.cur = this.uroot; this.yb = this.unitBase;
+        this.buildInteriorStairs(U);
+      }
       this.buildLights(L);
       // ---- the empty unit of a duplex
       this.unitBuild = false; this.yb = 0;
@@ -612,18 +644,23 @@ export class World {
       this.yb = 0;
     }
     // windows per room (used by darkness checks)
-    for (const room of this.rooms) room.windows = this.windows.filter((w) => pointInRect(w.x - w.nx * 0.3, w.z - w.nz * 0.3, room.rect)).length;
-    // navigation grid for the floor intruders live on
-    const yb = this.unitBase;
-    const navRects = this.rects.filter((r) => !r.door && !r.noNav && r.h > yb + 0.3 && r.y0 < yb + 1.7 && r.x1 > -17 && r.x0 < 17 && r.z1 > -34 && r.z0 < -3);
-    this.nav = new NavGrid({ x0: -16.5, x1: 16.5, z0: -32.5, z1: -3.5 }, 0.25, navRects, 0.28);
+    for (const room of this.rooms) room.windows = this.windows.filter((w) => w.level === room.level && pointInRect(w.x - w.nx * 0.3, w.z - w.nz * 0.3, room.rect)).length;
+    // one navigation grid per floor intruders can walk on
+    this.navs = this.levels.map((lv, i) => {
+      const yb = lv.base;
+      const navRects = this.rects.filter((r) => !r.door && !r.noNav && r.h > yb + 0.3 && r.y0 < yb + 1.7 && r.x1 > -17 && r.x0 < 17 && r.z1 > -34 && r.z0 < -3);
+      if (i > 0 && this.hole) navRects.push(this.hole); // don't walk into the stairwell
+      return new NavGrid({ x0: -16.5, x1: 16.5, z0: -32.5, z1: -3.5 }, 0.25, navRects, 0.28);
+    });
+    this.nav = this.navs[0];
     // snap hide spots that ended up next to furniture onto the nearest walkable cell
     for (const room of this.rooms) {
+      const nav = this.navs[room.level] || this.nav;
       room.hide = room.hide.map((h) => {
-        if (this.nav.isFreeWorld(h.x, h.z)) return h;
-        const c = this.nav.nearestFree(this.nav.ci(h.x), this.nav.cj(h.z), 6);
+        if (nav.isFreeWorld(h.x, h.z)) return h;
+        const c = nav.nearestFree(nav.ci(h.x), nav.cj(h.z), 6);
         if (!c) return h;
-        const p = { x: this.nav.cx(c[0]), z: this.nav.cz(c[1]) };
+        const p = { x: nav.cx(c[0]), z: nav.cz(c[1]) };
         return pointInRect(p.x, p.z, room.rect) ? p : h;
       });
     }
@@ -637,7 +674,7 @@ export class World {
     }
   }
 
-  buildUnit(L, primary, slabAbove) {
+  buildUnit(L, primary, slabAbove, level = 0, ranged = false) {
     const floorMats = {
       wood: M('#ffffff', { map: TEX.wood, rough: 0.6, po: 1 }),
       lightWood: M('#ffffff', { map: TEX.lightWood, rough: 0.45, po: 1 }),
@@ -652,22 +689,70 @@ export class World {
     };
     for (const rd of L.rooms) {
       const [id, name, x0, x1, z0, z1, fl, sw, hide] = rd;
-      if (primary) this.rooms.push({ id, name, rect: { x0, x1, z0, z1 }, floor: fl, switchPos: sw, hide, windows: 0, on: false });
-      const f = this.mesh(new THREE.PlaneGeometry(x1 - x0, z1 - z0), primary ? floorMats[fl] : floorMats.concrete, (x0 + x1) / 2, 0.02, (z0 + z1) / 2);
-      f.rotation.x = -Math.PI / 2;
-      f.castShadow = false;
-      const uv = f.geometry.attributes.uv;
-      for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * (x1 - x0) / 4, uv.getY(i) * (z1 - z0) / 4);
+      if (primary) this.rooms.push({ id, name, rect: { x0, x1, z0, z1 }, floor: fl, switchPos: sw, hide, windows: 0, on: false, level, base: this.yb });
+      // upstairs floors leave a gap for the stairwell
+      const pieces = level > 0 && this.hole ? cutRect({ x0, x1, z0, z1 }, this.hole) : [{ x0, x1, z0, z1 }];
+      for (const r of pieces) {
+        const f = this.mesh(new THREE.PlaneGeometry(r.x1 - r.x0, r.z1 - r.z0), primary ? floorMats[fl] : floorMats.concrete, (r.x0 + r.x1) / 2, 0.02, (r.z0 + r.z1) / 2);
+        f.rotation.x = -Math.PI / 2;
+        f.castShadow = false;
+        const uv = f.geometry.attributes.uv;
+        for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * (r.x1 - r.x0) / 4, uv.getY(i) * (r.z1 - r.z0) / 4);
+      }
     }
-    for (const w of L.walls) this.wall(w, primary, L.wallH);
+    for (const w of L.walls) this.wall(w, primary, L.wallH, ranged, level);
     // ceiling (a thicker slab between the two floors of a duplex)
     const W = L.x1 - L.x0, D = L.z1 - L.z0, cx = (L.x0 + L.x1) / 2, cz = (L.z0 + L.z1) / 2;
+    const ceilM = M(L.dirty ? '#cfc6b2' : '#efece6', { rough: 1 });
+    if (L.upper && level === 0) {
+      // floor between the mansion's stories, with the stairwell cut out
+      const th = L.upper.base - L.wallH;
+      for (const r of cutRect({ x0: L.x0 - 0.15, x1: L.x1 + 0.15, z0: L.z0 - 0.15, z1: L.z1 + 0.15 }, this.hole)) {
+        this.box(r.x1 - r.x0, th, r.z1 - r.z0, ceilM, (r.x0 + r.x1) / 2, L.wallH + th / 2, (r.z0 + r.z1) / 2);
+        this.addRectAbs(r.x0, r.z0, r.x1, r.z1, this.yb + L.wallH, this.yb + L.upper.base, { noNav: true });
+      }
+      return;
+    }
     const th = slabAbove ? FLOOR_H - L.wallH : 0.1;
-    this.box(W + 0.3, th, D + 0.3, M(L.dirty ? '#cfc6b2' : '#efece6', { rough: 1 }), cx, L.wallH + th / 2, cz);
+    this.box(W + 0.3, th, D + 0.3, ceilM, cx, L.wallH + th / 2, cz);
+  }
+
+  /** Straight staircase inside the mansion foyer. */
+  buildInteriorStairs(U) {
+    const st = U.stair;
+    const wood = M('#c9a77c', { rough: 0.6 });
+    const rail = M('#3a2a1a', { rough: 0.5 });
+    const n = st.steps, rise = U.base / n, tread = (st.z0 - st.z1) / n;
+    const w = st.x1 - st.x0, xc = (st.x0 + st.x1) / 2;
+    for (let i = 0; i < n; i++) {
+      const h = rise * (i + 1);
+      const za = st.z0 - tread * i, zb = za - tread;
+      this.box(w, rise + 0.02, tread, wood, xc, h - rise / 2, (za + zb) / 2);
+      this.addRectAbs(st.x0, zb, st.x1, za, h - 0.25, h, { noNav: i === 0, stair: true });
+    }
+    // solid side under the stairs + railing on the open side
+    const zMid = st.z0 - tread * 8;
+    this.box(0.08, 1.6, zMid - st.z1, M('#efe9de'), st.x1 - 0.04, 0.8, (zMid + st.z1) / 2);
+    this.addRectAbs(st.x0, st.z1, st.x1, zMid, 0, 1.5);
+    const len = Math.hypot(st.z0 - st.z1, U.base);
+    const hr = this.box(0.06, 0.06, len, rail, st.x1 - 0.03, U.base / 2 + 0.95, (st.z0 + st.z1) / 2);
+    hr.rotation.x = Math.atan2(U.base, st.z0 - st.z1);
+    for (let i = 1; i < n; i += 2) {
+      const h = rise * (i + 1);
+      this.box(0.035, 0.95, 0.035, rail, st.x1 - 0.03, h + 0.47, st.z0 - tread * (i + 0.5));
+    }
+    this.addRectAbs(st.x1 - 0.06, st.z1, st.x1, st.z0 - 0.3, 0, U.base + 1.1, { noNav: true });
+    // upstairs railing around the stairwell
+    this.box(w, 0.06, 0.06, rail, xc, U.base + 1.0, st.z0);
+    this.box(0.06, 0.06, st.z0 - st.z1, rail, st.x1, U.base + 1.0, (st.z0 + st.z1) / 2);
+    for (let z = st.z1 + 0.25; z < st.z0; z += 0.45) this.box(0.035, 1.0, 0.035, rail, st.x1, U.base + 0.5, z);
+    for (let x = st.x0 + 0.2; x < st.x1; x += 0.4) this.box(0.035, 1.0, 0.035, rail, x, U.base + 0.5, st.z0);
+    this.addRectAbs(st.x0, st.z0 - 0.04, st.x1, st.z0 + 0.04, U.base, U.base + 1.1, { noNav: true });
+    this.stairs = [{ bottom: { x: xc, z: st.z0 + 0.5 }, top: { x: xc, z: st.z1 - 0.45 } }];
   }
 
   /** Wall with door/window/arch openings. Collision skips door + arch openings. */
-  wall({ axis, c, a0, a1, open = [], ext = 0 }, primary = true, H = 2.8) {
+  wall({ axis, c, a0, a1, open = [], ext = 0 }, primary = true, H = 2.8, ranged = false, level = 0) {
     const paint = this.mats.paint, siding = this.mats.sidingM;
     const ops = [...open].sort((a, b) => a.a0 - b.a0);
     const piece = (s0, s1, y0, y1) => {
@@ -684,8 +769,10 @@ export class World {
     const rect = (s0, s1) => {
       if (!primary) return;
       const t = WALL_T / 2 + (ext ? 0.05 : 0);
-      if (axis === 'x') this.addRect(s0, c - t, s1, c + t, 99, { wall: true });
-      else this.addRect(c - t, s0, c + t, s1, 99, { wall: true });
+      // ranged = only this story (multi-story houses), otherwise full height
+      const y0 = ranged ? this.yb : 0, y1 = ranged ? this.yb + H + 0.21 : 99;
+      if (axis === 'x') this.addRectAbs(s0, c - t, s1, c + t, y0, y1, { wall: true });
+      else this.addRectAbs(c - t, s0, c + t, s1, y0, y1, { wall: true });
     };
     let cur = a0, runStart = a0;
     for (const o of ops) {
@@ -697,7 +784,7 @@ export class World {
         const mid = (o.a0 + o.a1) / 2;
         const nx = axis === 'z' ? ext : 0, nz = axis === 'x' ? ext : 0;
         const sun = 0.3 + Math.max(0, nx * SUN_H.x + nz * SUN_H.z);
-        this.windows.push({ x: axis === 'x' ? mid : c, z: axis === 'x' ? c : mid, nx, nz, len: o.a1 - o.a0, sun });
+        this.windows.push({ x: axis === 'x' ? mid : c, z: axis === 'x' ? c : mid, nx, nz, len: o.a1 - o.a0, sun, level });
       }
       this.openingTrim(axis, c, o, ext);
       cur = o.a1;
@@ -709,7 +796,7 @@ export class World {
   buildShell(L, duplex, floor) {
     const trim = this.mats.trim, sidingM = this.mats.sidingM;
     const W = L.x1 - L.x0, D = L.z1 - L.z0, cz = (L.z0 + L.z1) / 2;
-    const top = duplex ? FLOOR_H + L.wallH : L.wallH;
+    const top = HOUSE.top;
     // roof
     const roofM = M(L.roof || '#5c4a42', { map: TEX.shingle, rough: 0.9 });
     const run = D / 2 + 0.7, rise = Math.min(3.2, D * 0.2);
@@ -839,20 +926,21 @@ export class World {
       const cx = (x0 + x1) / 2, cz = (z0 + z1) / 2;
       const size = Math.max(x1 - x0, z1 - z0);
       const light = new THREE.PointLight(L.bright ? '#fff1dc' : '#ffdcae', 0, size * 1.25 + 2, 1.6);
-      light.position.set(cx, H - 0.35, cz);
+      const ry = (room.base ?? this.unitBase) - this.unitBase;
+      light.position.set(cx, ry + H - 0.35, cz);
       light.userData.on = (room.id === 'hall' ? 9 : 15) * (L.lightMul || 1) * Math.max(1, size / 7);
       this.cur.add(light);
       room.light = light;
       room.bulbMat = new THREE.MeshStandardMaterial({ color: '#fff7e6', emissive: '#ffe2b0', emissiveIntensity: 0, roughness: 0.4 });
-      this.mesh(new THREE.CylinderGeometry(0.22, 0.28, 0.08, 18), room.bulbMat, cx, H - 0.04, cz, this.cur, false).castShadow = false;
-      this.mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.02, 10), M('#c9a64a', { metal: 0.7, rough: 0.3 }), cx, H - 0.005, cz).castShadow = false;
+      this.mesh(new THREE.CylinderGeometry(0.22, 0.28, 0.08, 18), room.bulbMat, cx, ry + H - 0.04, cz, this.cur, false).castShadow = false;
+      this.mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.02, 10), M('#c9a64a', { metal: 0.7, rough: 0.3 }), cx, ry + H - 0.005, cz).castShadow = false;
       const sp = room.switchPos;
       const g = this.group(sp.x, sp.z, Math.atan2(sp.nx, sp.nz));
-      g.position.y = 1.2;
+      g.position.y = ry + 1.2;
       this.box(0.08, 0.12, 0.015, M('#f4f2ec', { rough: 0.5 }), 0, 0, 0, g).castShadow = false;
       const toggle = this.box(0.022, 0.04, 0.02, M('#ffffff', { rough: 0.4 }), 0, 0, 0.012, g, false);
       toggle.castShadow = false;
-      const it = { id: 'sw_' + room.id, kind: 'switch', name: room.name + ' Light', pos: new THREE.Vector3(sp.x + sp.nx * 0.05, 1.2 + this.yb, sp.z + sp.nz * 0.05), size: 's', open: false, toggle, room };
+      const it = { id: 'sw_' + room.id, kind: 'switch', name: room.name + ' Light', pos: new THREE.Vector3(sp.x + sp.nx * 0.05, 1.2 + (room.base ?? this.unitBase), sp.z + sp.nz * 0.05), size: 's', open: false, toggle, room };
       this.inter.set(it.id, it);
     }
   }
@@ -1146,7 +1234,7 @@ export class World {
     };
     this.inter.set(id, it);
     if (container) {
-      for (const p of it.insidePos) this.itemSpots.push({ x: p.x, y: p.y, z: p.z, room: this.roomAt(p.x, p.z)?.id || 'kitchen', container: id });
+      for (const p of it.insidePos) this.itemSpots.push({ x: p.x, y: p.y, z: p.z, room: this.roomAt(p.x, p.z, p.y)?.id || 'kitchen', container: id });
     }
     return it;
   }
@@ -1324,29 +1412,48 @@ export class World {
   }
 
   // ---------------- queries
-  roomAt(x, z) {
-    for (const r of this.rooms) if (pointInRect(x, z, r.rect)) return r;
-    return null;
+  /** Which floor (index into levels) a height belongs to. */
+  levelOf(y) {
+    let li = 0;
+    const lv = this.levels || [];
+    for (let i = 1; i < lv.length; i++) if (y >= lv[i].base - 0.6) li = i;
+    return li;
+  }
+  roomAt(x, z, y) {
+    const li = y === undefined ? 0 : this.levelOf(y);
+    let any = null;
+    for (const r of this.rooms) {
+      if (!pointInRect(x, z, r.rect)) continue;
+      if ((r.level || 0) === li) return r;
+      any = any || r;
+    }
+    return y === undefined ? any : null;
   }
   isInside(x, z) { return x > HOUSE.x0 && x < HOUSE.x1 && z > HOUSE.z0 && z < HOUSE.z1; }
   /** Is someone at this height standing on your unit's floor? */
   onUnitFloor(y) { return Math.abs(y - this.unitBase) < 1.4; }
-  isDark(x, z) {
-    const r = this.roomAt(x, z);
-    return !!r && this.lightAt(x, z) < 0.35;
+  isDark(x, z, y) {
+    const r = this.roomAt(x, z, y);
+    return !!r && this.lightAt(x, z, y) < 0.35;
   }
-  floorBase(y) { return HOUSE.duplex && y > FLOOR_H - 0.6 ? FLOOR_H : 0; }
+  floorBase(y) {
+    if (HOUSE.duplex) return y > FLOOR_H - 0.6 ? FLOOR_H : 0;
+    return (this.levels && this.levels[this.levelOf(y)]?.base) || 0;
+  }
   /** Ceiling height above a point (Infinity outside the house). */
   ceilAt(x, z, y) {
     if (!this.isInside(x, z)) return Infinity;
+    const lv = this.levels || [];
+    // the stairwell is open all the way to the top floor's ceiling
+    if (this.hole && lv.length > 1 && pointInRect(x, z, this.hole, 0.3)) return lv[lv.length - 1].base + lv[lv.length - 1].wallH;
     return this.floorBase(y) + HOUSE.wallH;
   }
   /** Rough brightness estimate: room lamp + sunlight through that room's windows. */
-  lightAt(x, z) {
-    const room = this.roomAt(x, z);
+  lightAt(x, z, y) {
+    const room = this.roomAt(x, z, y);
     let L = room && room.on ? 1.5 : 0;
     for (const w of this.windows) {
-      if (room && !pointInRect(w.x - w.nx * 0.3, w.z - w.nz * 0.3, room.rect)) continue;
+      if (room && (w.level !== (room.level || 0) || !pointInRect(w.x - w.nx * 0.3, w.z - w.nz * 0.3, room.rect))) continue;
       const d2 = (x - w.x) ** 2 + (z - w.z) ** 2;
       L += (w.sun * w.len * 0.25) / (1 + d2 * 0.35);
     }
@@ -1357,11 +1464,12 @@ export class World {
     let best = null, bl = Infinity;
     for (const room of this.rooms) {
       if (excludeRooms.has(room.id)) continue;
-      const cands = room.hide.filter((s) => this.nav.isFreeWorld(s.x, s.z)).map((s) => ({ ...s }));
-      for (let i = 0; i < 8; i++) cands.push(this.nav.randomPointIn(room.rect, 0.5));
+      const nav = this.navs[room.level] || this.nav;
+      const cands = room.hide.filter((s) => nav.isFreeWorld(s.x, s.z)).map((s) => ({ ...s }));
+      for (let i = 0; i < 8; i++) cands.push(nav.randomPointIn(room.rect, 0.5));
       for (const c of cands) {
-        if (!this.nav.isFreeWorld(c.x, c.z)) continue;
-        const l = this.lightAt(c.x, c.z) + Math.random() * 0.02;
+        if (!nav.isFreeWorld(c.x, c.z)) continue;
+        const l = this.lightAt(c.x, c.z, room.base) + Math.random() * 0.02;
         if (l < bl) { bl = l; best = { room, x: c.x, z: c.z, light: l }; }
       }
     }
@@ -1414,7 +1522,7 @@ export class World {
     const cx = x1 + (x2 - x1) * t, cz = z1 + (z2 - z1) * t;
     const cy = y1 + (y2 - y1) * t;
     let maxY = Infinity;
-    if (this.isInside(cx, cz) || this.isInside(x1, z1)) maxY = this.floorBase(feetY) + HOUSE.wallH - 0.2;
+    if (this.isInside(cx, cz) || this.isInside(x1, z1)) maxY = Math.max(this.ceilAt(x1, z1, feetY), this.ceilAt(cx, cz, feetY)) - 0.2;
     return { t: Math.max(0, t), maxY: cy > maxY ? maxY : Infinity };
   }
 
@@ -1694,7 +1802,7 @@ const SMALL = {
 const LARGE = {
   kind: 'large', name: 'Luxury mansion', x0: -13, x1: 13, z0: -28, z1: -12, wallH: 3.2, paint: '#f4f1ea', bright: true, lightMul: 1.4, roof: '#3d4450', siding: '#f2efe8',
   rooms: [
-    ['hall', 'Grand Foyer', -2, 2, -28, -12, 'marble', { x: -1.91, z: -12.6, nx: 1, nz: 0 }, [{ x: 1.5, z: -27.4 }, { x: -1.5, z: -19.5 }]],
+    ['hall', 'Grand Foyer', -2, 2, -28, -12, 'marble', { x: -1.91, z: -12.6, nx: 1, nz: 0 }, [{ x: 1.5, z: -26.6 }, { x: -1.5, z: -26.0 }]],
     ['living', 'Living Room', -13, -2, -19.5, -12, 'lightWood', { x: -2.09, z: -14.6, nx: -1, nz: 0 }, [{ x: -12.4, z: -12.6 }, { x: -2.6, z: -19.0 }]],
     ['dining', 'Dining Room', -13, -7.5, -28, -19.5, 'lightWood', { x: -8.6, z: -19.59, nx: 0, nz: -1 }, [{ x: -12.4, z: -20.0 }, { x: -12.4, z: -27.4 }]],
     ['kitchen', 'Kitchen', -7.5, -2, -28, -19.5, 'marble', { x: -2.09, z: -23.1, nx: -1, nz: 0 }, [{ x: -7.0, z: -20.1 }, { x: -2.5, z: -20.6 }]],
@@ -1764,13 +1872,14 @@ const LARGE = {
     w.throwable('stool', -4.1, -22.95, 0);
     w.throwable('trash', -5.0, -19.95, 0);
     // foyer
-    w.rug(0, -16, 2.2, 6, '#7a2e2e', '#d9b779');
-    w.rug(0, -24, 2.2, 5, '#7a2e2e', '#d9b779');
+    w.rug(0.5, -15, 2.0, 5, '#7a2e2e', '#d9b779');
+    w.rug(0.8, -25, 1.6, 4, '#7a2e2e', '#d9b779');
     w.throwable('coatrack', -1.6, -12.6, 0);
     w.throwable('sidetable', 1.55, -12.6, 0);
     w.throwable('plant', 1.6, -19.5, 0);
     w.picture(1.925, -18.0, -P / 2, 1.8, '#5a8a5a');
-    w.picture(-1.925, -21.0, P / 2, 1.8, '#8a5a7a');
+    w.throwable('sidetable', 1.55, -27.5, 0);
+    w.picture(-1.925, -25.5, P / 2, 1.8, '#8a5a7a');
     // master bedroom
     w.bed(5.0, -17.82, 0, 1.9, 2.2, '#d9c9b0', '#ffffff');
     w.throwable('nightstand', 3.55, -18.55, 0);
@@ -1814,6 +1923,107 @@ const LARGE = {
     S(0.8, 0.03, -22.0, 'hall');
   },
 };
+
+// the mansion's second story, reached by the staircase in the foyer
+LARGE.upper = {
+  base: 3.4, wallH: 3.2,
+  hole: { x0: -1.95, x1: -0.6, z0: -22.6, z1: -17.5 },
+  stair: { x0: -1.95, x1: -0.6, z0: -17.5, z1: -22.6, steps: 17 },
+  rooms: [
+    ['hall2', 'Upstairs Hall', -2, 2, -28, -12, 'marble', { x: 1.91, z: -12.6, nx: -1, nz: 0 }, [{ x: 1.5, z: -27.4 }, { x: 1.5, z: -13.0 }]],
+    ['game', 'Game Room', -13, -2, -19.5, -12, 'carpet', { x: -2.09, z: -15.1, nx: -1, nz: 0 }, [{ x: -12.4, z: -19.0 }, { x: -12.4, z: -12.6 }]],
+    ['bed3', 'Upstairs Bedroom', -13, -2, -28, -19.5, 'carpet2', { x: -2.09, z: -24.1, nx: -1, nz: 0 }, [{ x: -12.4, z: -27.4 }, { x: -12.4, z: -20.1 }]],
+    ['bed4', 'Teen Bedroom', 2, 13, -19, -12, 'lightWood', { x: 2.09, z: -14.6, nx: 1, nz: 0 }, [{ x: 12.4, z: -18.4 }, { x: 2.6, z: -18.4 }]],
+    ['bath2', 'Upstairs Bath', 2, 7, -23.5, -19, 'bathTile', { x: 2.09, z: -20.35, nx: 1, nz: 0 }, [{ x: 6.4, z: -22.9 }, { x: 2.6, z: -23.0 }]],
+    ['attic', 'Storage Attic', 7, 13, -23.5, -19, 'concrete', { x: 9.1, z: -19.09, nx: 0, nz: -1 }, [{ x: 12.0, z: -23.0 }, { x: 7.6, z: -23.0 }]],
+    ['lounge', 'Lounge', 2, 13, -28, -23.5, 'lightWood', { x: 2.09, z: -24.85, nx: 1, nz: 0 }, [{ x: 12.4, z: -27.4 }, { x: 11.0, z: -24.1 }]],
+  ],
+  walls: [
+    { axis: 'x', c: -12, a0: -13.1, a1: 13.1, ext: 1, open: [win(-12, -9, 0.9, 2.5), win(-6.5, -3.5, 0.9, 2.5), win(-1.2, 1.2, 0.9, 2.5), win(3.5, 6.5, 0.9, 2.5), win(8.5, 11.5, 0.9, 2.5)] },
+    { axis: 'x', c: -28, a0: -13.1, a1: 13.1, ext: -1, open: [win(-11.5, -8.5), win(-5.5, -3.5), win(-1, 1), win(4.5, 7.5), win(9, 12)] },
+    { axis: 'z', c: -13, a0: -28.1, a1: -11.9, ext: -1, open: [win(-17.5, -14.5), win(-26, -22)] },
+    { axis: 'z', c: 13, a0: -28.1, a1: -11.9, ext: 1, open: [win(-17.5, -14), win(-27, -24.5)] },
+    { axis: 'z', c: -2, a0: -28, a1: -12, open: [door(-16.5, -15.5), door(-25.5, -24.5)] },
+    { axis: 'z', c: 2, a0: -28, a1: -12, open: [door(-16, -15), door(-21.75, -20.75), door(-26.25, -25.25)] },
+    { axis: 'x', c: -19.5, a0: -13, a1: -2, open: [] },
+    { axis: 'x', c: -19, a0: 2, a1: 13, open: [door(9.5, 10.5)] },
+    { axis: 'x', c: -23.5, a0: 2, a1: 13, open: [] },
+    { axis: 'z', c: 7, a0: -23.5, a1: -19, open: [] },
+  ],
+  doors: [
+    ['door_game', 'Game Room Door', 'z', -2, -16.5, -15.5, -1, '#ffffff'],
+    ['door_bed3', 'Bedroom Door', 'z', -2, -25.5, -24.5, -1, '#ffffff'],
+    ['door_bed4', 'Bedroom Door', 'z', 2, -16, -15, 1, '#ffffff'],
+    ['door_bath2', 'Bathroom Door', 'z', 2, -21.75, -20.75, 1, '#ffffff'],
+    ['door_lounge', 'Lounge Door', 'z', 2, -26.25, -25.25, 1, '#ffffff'],
+    ['door_attic', 'Attic Door', 'x', -19, 9.5, 10.5, 1, '#ffffff'],
+  ],
+  furnish(w) {
+    // game room: pool table
+    {
+      const g = w.group(-7.5, -16.3, 0);
+      w.box(2.5, 0.12, 1.4, M('#5a3a22', { rough: 0.6 }), 0, 0.78, 0, g);
+      w.box(2.3, 0.02, 1.2, M('#1f6b3a', { rough: 1 }), 0, 0.85, 0, g);
+      for (const [lx, lz] of [[-1.1, -0.55], [1.1, -0.55], [-1.1, 0.55], [1.1, 0.55]]) w.box(0.14, 0.75, 0.14, M('#5a3a22'), lx, 0.37, lz, g);
+      w.solid(g);
+    }
+    w.tvStand(-7.75, -12.3, P, 1.6);
+    w.sofa(-12.45, -15.75, P / 2, '#40506a');
+    w.armchair(-3.2, -18.6, -P / 2, '#40506a');
+    w.throwable('stool', -4.6, -19.0, 0);
+    w.throwable('stool', -10.4, -19.0, 0);
+    w.throwable('chair', -4.0, -13.0, P, '#d8c3a0');
+    w.throwable('lamp', -12.5, -12.5, 0);
+    w.rug(-7.5, -16.3, 4.0, 2.6, '#3a4a6a', '#b89c6c');
+    // upstairs bedroom
+    w.bed(-7.5, -26.875, 0, 1.6, 2.1, '#c99ab0', '#ffffff');
+    w.throwable('nightstand', -9.0, -27.6, 0);
+    w.throwable('nightstand', -6.0, -27.6, 0);
+    w.dresser(-12.67, -23.0, P / 2, 1.2);
+    w.desk(-3.0, -19.85, P);
+    w.throwable('chair', -3.0, -20.55, 0, '#e8e2d8');
+    w.rug(-7.5, -24.6, 2.4, 1.4, '#e2c4d0', '#b8a07a');
+    // teen bedroom
+    w.bed(5.0, -17.82, 0, 1.4, 2.1, '#3b6fb0', '#ffffff');
+    w.throwable('nightstand', 3.6, -18.55, 0);
+    w.wardrobe(12.62, -12.85, -P / 2);
+    w.desk(7.75, -12.38, P);
+    w.throwable('chair', 7.75, -13.05, 0, '#2b2b2e');
+    w.throwable('toybox', 11.8, -18.4, 0);
+    // upstairs bath
+    w.tub(5.9, -23.025, 0, 2.0);
+    w.toilet(6.66, -20.1, -P / 2);
+    w.vanity('vanity2', 3.6, -19.315, P, 1.0);
+    w.mirror(3.6, -19.075, P);
+    // storage attic
+    w.shelves(12.74, -21.25, -P / 2, 3.0);
+    w.throwable('box', 8.0, -22.6, 0.2);
+    w.throwable('box', 8.7, -21.4, -0.4);
+    w.throwable('box', 9.6, -22.9, 0.1);
+    w.trashBag(10.4, -20.0, 0.8);
+    // lounge
+    w.bookshelf(12.75, -26.5, -P / 2);
+    w.bookshelf(12.75, -25.0, -P / 2);
+    w.armchair(6.5, -26.9, 0, '#b8c4d4');
+    w.armchair(8.2, -26.9, 0, '#b8c4d4');
+    w.coffeeTable(7.35, -25.5, 0);
+    w.throwable('plant', 2.5, -27.5, 0);
+    w.throwable('lamp', 4.0, -27.6, 0);
+    w.throwable('chair', 10.0, -24.2, P, '#d8c3a0');
+    // upstairs hall
+    w.rug(0.7, -25.5, 1.4, 4, '#7a2e2e', '#d9b779');
+    w.throwable('plant', 1.6, -12.6, 0);
+    const S = (x, y, z, r) => w.spot2(x, y, z, r);
+    S(-7.5, 0.87, -16.3, 'game'); S(-4.0, 0.03, -17.3, 'game');
+    S(-7.0, 0.58, -26.3, 'bed3'); S(-3.0, 0.79, -19.85, 'bed3'); S(-5.0, 0.03, -22.0, 'bed3');
+    S(5.6, 0.58, -17.3, 'bed4'); S(10.0, 0.03, -15.5, 'bed4');
+    S(4.0, 0.03, -21.5, 'bath2');
+    S(10.5, 0.03, -21.0, 'attic'); S(12.74, 0.88, -21.0, 'attic');
+    S(7.35, 0.475, -25.5, 'lounge'); S(10.5, 0.03, -26.5, 'lounge');
+    S(0.8, 0.03, -14.5, 'hall2');
+  },
+};
+LARGE.name = 'Luxury mansion (2 stories)';
 
 const LAYOUTS = { small: SMALL, medium: MEDIUM, large: LARGE };
 export const HOUSE_KINDS = ['small', 'medium', 'large', 'duplex'];

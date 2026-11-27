@@ -15,6 +15,8 @@ const SNAP_RATE = 0.1;
 const STATE_RATE = 1 / 12;
 const _v = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
+const _v3 = new THREE.Vector3();
+const _v4 = new THREE.Vector3();
 
 let smokeTex = null;
 function getSmokeTex() {
@@ -588,15 +590,15 @@ export class Game {
       if (type === 'hider') {
         const best = w.darkestSpot(hideRooms) || w.darkestSpot(new Set());
         hideRooms.add(best.room.id);
-        const intr = new Intruder(this, id, type, best.x, best.z, rand(0, 6.28), diff, yb);
+        const intr = new Intruder(this, id, type, best.x, best.z, rand(0, 6.28), diff, best.room.base ?? yb);
         intr.hideRoom = best.room; intr.hideSpot = { x: best.x, z: best.z }; intr.state = 'hide'; intr.crouch = 1;
         this.intruders.set(id, intr);
         this.hostSetInter('sw_' + best.room.id, false);
         continue;
       }
       const room = pick(w.rooms);
-      const p = w.nav.randomPointIn(room.rect, 0.5);
-      this.intruders.set(id, new Intruder(this, id, type, p.x, p.z, rand(0, 6.28), diff, yb));
+      const p = (w.navs[room.level] || w.nav).randomPointIn(room.rect, 0.5);
+      this.intruders.set(id, new Intruder(this, id, type, p.x, p.z, rand(0, 6.28), diff, room.base ?? yb));
     }
     // items for this house
     const inside = (s) => !!s.room;
@@ -1013,7 +1015,7 @@ export class Game {
     const dl = Math.hypot(dx, dz);
     if (dl > 1e-4) { dx /= dl; dz /= dl; }
     // walk with a light push, run when the joystick is pushed all the way (any direction)
-    const speed = mag >= 0.9 ? 5.0 : 2.6 * (mag / 0.9);
+    const speed = mag >= 0.85 ? 5.2 : mag < 0.05 ? 0 : 1.6 + 1.4 * (mag / 0.85);
     me.vx = damp(me.vx, dx * speed, me.grounded ? 12 : 3, dt);
     me.vz = damp(me.vz, dz * speed, me.grounded ? 12 : 3, dt);
     const prev = { x: me.pos.x, z: me.pos.z };
@@ -1300,13 +1302,24 @@ export class Game {
       this.hbT -= dt;
       if (this.hbT <= 0) this.sendHeartbeat();
     }
-    // furniture + item visuals
+    for (const i of this.intruders.values()) i.renderUpdate(dt);
+    // furniture visuals (carried pieces sit in the carrier's raised hands)
     for (const f of this.world.furniture) {
+      if (f.state === 'carried') {
+        const c = this.intruders.get(f.carrier);
+        if (c) {
+          c.rig.root.updateMatrixWorld(true);
+          c.rig.handL.getWorldPosition(_v3);
+          c.rig.handR.getWorldPosition(_v4);
+          f.x = (_v3.x + _v4.x) / 2; f.z = (_v3.z + _v4.z) / 2;
+          f.y = Math.min(_v3.y, _v4.y) - 0.14;
+          f.ry = c.rot; f.rx = 0; f.rz = 0;
+        }
+      }
       f.mesh.position.set(f.x, f.y, f.z);
       f.mesh.rotation.set(f.rx, f.ry, f.rz);
     }
     for (const it of this.items.values()) it.mesh.visible = !it.container || this.world.isContainerOpen(it.container);
-    for (const i of this.intruders.values()) i.renderUpdate(dt);
     this.renderMe(dt);
     this.updateFx(dt);
     this.updateCamera(dt);
@@ -1388,7 +1401,7 @@ export class Game {
     if (clip.maxY !== Infinity) cy = Math.min(cy, clip.maxY);
     const fb = w.floorBase(me.pos.y);
     cy = Math.max(cy, (w.isInside(cx, cz) ? fb + 0.25 : 0.3));
-    if (w.isInside(px, pz) || w.isInside(cx, cz)) cy = Math.min(cy, fb + HOUSE.wallH - 0.2);
+    if (w.isInside(px, pz) || w.isInside(cx, cz)) cy = Math.min(cy, Math.max(w.ceilAt(px, pz, me.pos.y), w.ceilAt(cx, cz, me.pos.y)) - 0.2);
     cam.position.set(cx + jx, cy + jy, cz);
     cam.lookAt(cx + dir.x, cy + dir.y, cz + dir.z);
   }

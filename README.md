@@ -38,7 +38,8 @@ Every round you come home to one of these premade houses, picked at random:
 
 - **Small house**: dirty, cramped hallway, 7 small rooms
 - **Medium house**: the original layout (living room, kitchen, hallway, two bedrooms, bathroom, storage room)
-- **Luxury mansion**: big, bright, 9 rooms with a grand foyer, dining room, office and walk-in closet
+- **Luxury mansion**: big, bright and two stories: 9 rooms downstairs (grand foyer, dining room, office,
+  walk-in closet...) and 7 upstairs (game room, bedrooms, lounge, storage attic), connected by a staircase
 - **Duplex apartment**: a two-story building where your apartment is either upstairs (outside stairs)
   or downstairs; the other apartment is empty and locked
 
@@ -54,7 +55,8 @@ evening sun coming through the windows.
 
 - **Grandpa**: wanders until he spots you, then runs to the nearest chair, stool, lamp, box or
   table, lifts it over his head and throws it at you. Heavier and faster furniture does more
-  damage. His aim and throw strength vary, and he sometimes hesitates or chases you on foot instead.
+  damage. He never hits you himself: he keeps his distance and only throws furniture. His aim and
+  throw strength vary, and he sometimes hesitates before grabbing the next piece.
 - **Grandma**: stands still and won't leave. Hold a weapon near her and she runs away from you.
   Scare her enough and she runs out the front door. Or find the **Teddy Bear** somewhere in the
   house and give it to her, and she happily walks out.
