@@ -12,11 +12,7 @@ const { WebSocketServer } = require('ws');
 
 const PORT = Number(process.env.PORT) || 3000;
 const PUBLIC = path.join(__dirname, 'public');
-const THREE_DIR = path.join(__dirname, 'node_modules', 'three');
-const VENDOR = {
-  '/vendor/three.module.js': path.join(THREE_DIR, 'build', 'three.module.js'),
-  '/vendor/BufferGeometryUtils.js': path.join(THREE_DIR, 'examples', 'jsm', 'utils', 'BufferGeometryUtils.js'),
-};
+const VENDOR = {}; // three.js is vendored in public/vendor
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',

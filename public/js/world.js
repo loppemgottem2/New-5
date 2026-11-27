@@ -1,6 +1,6 @@
 // The neighborhood + the player's house: geometry, furniture, interactables, collision.
 import * as THREE from 'three';
-import { mergeGeometries } from '/vendor/BufferGeometryUtils.js';
+import { mergeGeometries } from '../vendor/BufferGeometryUtils.js';
 import { NavGrid } from './nav.js';
 import { compactHierarchy } from './merge.js';
 import { circleRect, circleOverlapsRect, segRectT, pointInRect, clamp } from './util.js';

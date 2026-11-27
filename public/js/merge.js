@@ -1,6 +1,6 @@
 // Merge sibling meshes that share a material into one mesh (fewer draw calls on mobile).
 import * as THREE from 'three';
-import { mergeGeometries } from '/vendor/BufferGeometryUtils.js';
+import { mergeGeometries } from '../vendor/BufferGeometryUtils.js';
 
 /**
  * @param {THREE.Object3D} root

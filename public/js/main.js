@@ -5,7 +5,7 @@ import { buildHumanoid, animateRig, disposeRig, DEFAULT_LOOK, LOOK_OPTIONS, INTR
 import { renderItemIcons } from './items.js';
 import { HUD } from './ui.js';
 import { Game } from './game.js';
-import { Net } from './net.js';
+import { createNet } from './net.js';
 import { initAudio, setVolume, sfx } from './audio.js';
 import { pick } from './util.js';
 
@@ -145,6 +145,7 @@ function bindMenus() {
   $('btn-unbye').addEventListener('click', () => show('menu'));
   $('gate-continue').addEventListener('click', () => { $('gate').classList.remove('show'); sessionStorage.setItem('hoi_gate', '1'); });
 
+  $('btn-play').addEventListener('click', () => autoPlay());
   $('btn-solo').addEventListener('click', () => startSolo());
   $('btn-quick').addEventListener('click', () => startOnline('quick'));
   $('btn-create').addEventListener('click', () => startOnline('create'));
@@ -204,8 +205,7 @@ async function startOnline(mode) {
   busy = true;
   setStatus('Connecting...');
   try {
-    if (!net) net = new Net();
-    await net.connect();
+    if (!net || !net.connected) net = await createNet();
     let res;
     if (mode === 'quick') res = await net.quick();
     else if (mode === 'create') res = await net.create(code || undefined, $('create-public').checked);
@@ -218,6 +218,39 @@ async function startOnline(mode) {
     setStatus(e.message || 'Could not connect.', true);
     sfx.error();
   }
+  busy = false;
+}
+
+function menuStatus(msg, err = false) {
+  const el = $('menu-status');
+  el.textContent = msg;
+  el.classList.toggle('err', err);
+}
+
+/** Play: drop the player straight into a public server; fall back to solo if multiplayer is unreachable. */
+async function autoPlay() {
+  if (busy) return;
+  busy = true;
+  initAudio();
+  sfx.click();
+  enterFullscreen();
+  const btns = document.querySelectorAll('.menu-buttons .btn');
+  btns.forEach((b) => { b.disabled = true; });
+  menuStatus('Finding a server...');
+  try {
+    if (!net || !net.connected) net = await createNet();
+    const res = await net.quick();
+    net._public = res.public;
+    menuStatus('');
+    beginGame(net);
+  } catch (e) {
+    console.warn(e);
+    menuStatus("Couldn't reach multiplayer, starting solo...", true);
+    await new Promise((r) => setTimeout(r, 1200));
+    menuStatus('');
+    beginGame(null);
+  }
+  btns.forEach((b) => { b.disabled = false; });
   busy = false;
 }
 

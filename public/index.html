@@ -15,7 +15,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Creepster&family=Rubik:wght@400;600;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css">
   <script type="importmap">
-    { "imports": { "three": "/vendor/three.module.js" } }
+    { "imports": { "three": "./vendor/three.module.js" } }
   </script>
 </head>
 <body>
@@ -34,11 +34,13 @@
       <div class="title">House of <span>Intruders</span></div>
       <div class="subtitle">You came home. They didn't leave.</div>
       <div class="menu-buttons">
-        <button class="btn big primary" data-go="play">Play</button>
+        <button class="btn big primary" id="btn-play">Play</button>
+        <button class="btn big" data-go="play">Private Server</button>
         <button class="btn big" data-go="custom">Customize</button>
         <button class="btn big" data-go="settings">Settings</button>
         <button class="btn big danger" id="btn-exit">Leave</button>
       </div>
+      <div id="menu-status"></div>
     </div>
     <div class="menu-footer">Made for mobile &middot; play in landscape</div>
   </div>
@@ -46,7 +48,7 @@
   <!-- Play menu -->
   <div id="play" class="screen">
     <div class="panel play-panel">
-      <div class="panel-head"><button class="btn small" data-go="menu">&larr; Back</button><h2>Play</h2></div>
+      <div class="panel-head"><button class="btn small" data-go="menu">&larr; Back</button><h2>Private Server &amp; Solo</h2></div>
       <div class="play-grid">
         <div class="play-card">
           <h3>Solo</h3>

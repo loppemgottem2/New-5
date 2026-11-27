@@ -1,7 +1,7 @@
 {
   "name": "House of Intruders",
   "short_name": "Intruders",
-  "start_url": "/",
+  "start_url": "./",
   "display": "fullscreen",
   "orientation": "landscape",
   "background_color": "#14111c",
