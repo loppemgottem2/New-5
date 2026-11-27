@@ -2,7 +2,7 @@
 // The host runs hostUpdate(); every client renders via renderUpdate().
 import * as THREE from 'three';
 import { buildHumanoid, INTRUDER_LOOKS, animateRig, startAction, setHeld, flashRig, disposeRig } from './character.js';
-import { makeItemMesh } from './items.js';
+import { makeItemMesh, ITEMS } from './items.js';
 import { angDamp, damp, pick, rand, clamp, wrapAngle } from './util.js';
 import { sfx } from './audio.js';
 
@@ -10,9 +10,34 @@ export const TYPES = {
   grandpa: { name: 'Grandpa', walk: 1.3, run: 4.1 },
   grandma: { name: 'Grandma', walk: 1.7, run: 3.1 },
   hider: { name: 'The Hider', walk: 2.1, run: 4.6 },
+  squatter: { name: 'Squatter', walk: 1.6, run: 4.0 },
 };
-export const TYPE_CODES = ['grandpa', 'grandma', 'hider'];
-const ACTIONS = [null, 'swing', 'punch', 'throw', 'lift', 'axe', 'give', 'wave', 'use'];
+export const TYPE_CODES = ['grandpa', 'grandma', 'hider', 'squatter'];
+const ACTIONS = [null, 'swing', 'punch', 'throw', 'lift', 'axe', 'give', 'wave', 'use', 'grenade'];
+
+/** Random scruffy look for a squatter, derived from its id so every player sees the same person. */
+function squatterLook(id) {
+  let h = 2166136261;
+  for (const ch of String(id)) h = Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0;
+  const r = () => { h = Math.imul(h ^ (h >>> 13), 0x5bd1e995) >>> 0; h ^= h >>> 15; return (h >>> 0) / 4294967296; };
+  const p = (a) => a[Math.floor(r() * a.length)];
+  return {
+    body: r() < 0.7 ? 'm' : 'f',
+    skin: p(['#f0c9a8', '#e0ac85', '#c68a5e', '#a5694a', '#7b4a32', '#55321f']),
+    hair: r() < 0.45 ? 'wild' : p(['messy', 'long', 'curly', 'afro', 'buzz', 'bald']),
+    hairSeed: Math.floor(r() * 1000) + 1,
+    hairColor: p(['#3a2e24', '#5a4a3a', '#6b5a40', '#2a2420', '#8a7a64', '#a8a090']),
+    eyes: p(['round', 'narrow', 'big']), eyeColor: p(['#3a2414', '#4a4a3a', '#1a1a1a']),
+    brows: p(['normal', 'thick', 'raised', 'angry']),
+    mouth: p(['open', 'grin', 'neutral', 'frown']),
+    facial: p(['stubble', 'beard', 'stubble', 'none']),
+    top: p(['tshirt', 'hoodie', 'tank', 'sweater', 'jacket']),
+    topColor: p(['#6b6a4a', '#5a4a3a', '#4a5a5a', '#7a6a58', '#5a3a3a', '#7a7462', '#3a4a3a']),
+    pants: p(['jeans', 'pants', 'shorts']), pantsColor: p(['#4a4a3a', '#3a3a3a', '#5a5040', '#3a4a5a']),
+    shoesColor: p(['#3a3028', '#2a2a2a', '#5a5048']), acc: r() < 0.25 ? 'beanie' : 'none', accColor: p(['#5a4a3a', '#6a2a2a', '#3a4a3a']),
+    age: r() < 0.3 ? 'middle' : 'adult', dirty: true,
+  };
+}
 
 const LINES = {
   grandpa: {
@@ -27,6 +52,15 @@ const LINES = {
     leaveScared: ["Fine! I'm leaving!", 'I never liked this house anyway!'],
     leaveHappy: ['Oh, my Teddy! Thank you, dear!', "Bless you! I'll be going now."],
     hurt: ['Ouch! How rude!', 'Have you no respect?!'],
+  },
+  squatter: {
+    alert: ['Hey! This is MY spot!', 'Get lost!', "Finders keepers, buddy!", 'You want some?!'],
+    flee: ["Don't hurt me!", 'Okay okay, I\'m going!', 'Not today!', 'Leave me alone!'],
+    pick: ['Ooh, shiny!', 'Mine now.', 'Ha! Free stuff!', "I'll take that."],
+    drop: ['Eh, don\'t need it.', 'Junk.'],
+    idle: ['*mumbles*', 'Any snacks in here?', 'Nice place...', '*hums loudly*'],
+    hurt: ['Ow!', 'Hey!', 'That hurt!'],
+    eat: ['*munch*', 'Mmm.'],
   },
   hider: {
     chase: ['You shouldn\'t have come in here.', 'FOUND YOU.', 'Get out of my room!', 'Nobody sees me...'],
@@ -101,7 +135,9 @@ export class Intruder {
     this.wander = null; this.wanderT = 0;
     // net interpolation targets
     this.tx = x; this.tz = z; this.ty = y; this.trot = rot;
-    this.rig = buildHumanoid(INTRUDER_LOOKS[type]);
+    this.rig = buildHumanoid(type === 'squatter' ? squatterLook(id) : INTRUDER_LOOKS[type]);
+    this.heldItem = null;
+    if (type === 'squatter') this.state = 'wander';
     if (type === 'hider') {
       this.rig.held = makeHatchet();
       this.rig.held.rotation.x = Math.PI / 2;
@@ -125,6 +161,10 @@ export class Intruder {
         spread: 0.25 + (1 - d) * 1.6, power: 0.78 + d * 0.17, rest: 0.5 + (1 - d) * 2.0, pause: 0.12 + (1 - d) * 0.45 };
     }
     if (type === 'grandma') return { name: base.name, walk: base.walk, run: 2.4 + d * 0.7, scareRate: 34 - d * 12 };
+    if (type === 'squatter') {
+      return { name: base.name, walk: base.walk, run: 3.2 + d * 0.9, sight: 8 + d * 5, fist: Math.round(5 + d * 3), wpn: 0.5 + d * 0.4,
+        aggro: 0.3 + d * 0.45, spread: 0.6 + (1 - d) * 1.6, power: 0.72 + d * 0.15, rest: 1.0 + (1 - d) * 2.0, pause: 0.3 };
+    }
     return { name: base.name, walk: base.walk, run: 3.7 + d * 0.9, dmg: Math.round(17 + d * 8), notice: 1.6 + d * 0.8, cd: 1.15 + (1 - d) * 0.6 };
   }
 
@@ -266,6 +306,10 @@ export class Intruder {
     if (fromId) { this.target = fromId; this.lastSeenT = 0; }
     if (this.type === 'grandpa' && (this.state === 'idle')) this.state = 'fetch';
     if (this.type === 'hider') { this.state = 'chase'; this.crouch = 0; }
+    if (this.type === 'squatter' && !this.throwMode && fromId) {
+      const p = this.game.aiPlayers().find((pp) => pp.id === fromId);
+      if (p && (this.state === 'wander' || this.state === 'getItem' || Math.random() < 0.4)) this.squatterDecide(p);
+    }
     if (this.type === 'grandma') {
       this.scare += 40;
       if (this.state === 'stand') { this.state = 'flee'; this.fleeGoal = null; }
@@ -276,6 +320,7 @@ export class Intruder {
     this.dead = true;
     this.deadT = 0;
     this.dropFurniture();
+    this.dropItem(true);
     this.stop();
     this.game.hostIntruderDown(this, 'killed', byId);
   }
@@ -314,7 +359,8 @@ export class Intruder {
         this.pendingHit = null;
       }
     }
-    if (this.type === 'grandpa') this.updateGrandpa(dt);
+    if (this.type === 'squatter') this.updateSquatter(dt);
+    else if (this.type === 'grandpa') this.updateGrandpa(dt);
     else if (this.type === 'grandma') this.updateGrandma(dt);
     else this.updateHider(dt);
     this.physics(dt);
@@ -568,6 +614,7 @@ export class Intruder {
     f.vx = (dx / d) * vh; f.vz = (dz / d) * vh; f.vy = vy;
     f.spin = rand(-6, 6);
     f.thrower = this.id;
+    this.thrownOnce = true;
     this.game.hostFx('throw', this.x, this.z);
   }
 
@@ -778,6 +825,157 @@ export class Intruder {
     this.path = null;
   }
 
+  // ---------------- SQUATTER
+  dropItem(silent = false) {
+    if (!this.heldItem) return;
+    const w = this.game.world;
+    const y = w.groundAt(this.x, this.z, 0.2, this.y + 0.3);
+    this.game.hostSpawnItem(this.heldItem, this.x + Math.sin(this.rot) * 0.4, y + 0.02, this.z + Math.cos(this.rot) * 0.4);
+    if (!silent) this.say('drop', 0.6);
+    this.heldItem = null;
+  }
+
+  findItem() {
+    const g = this.game, w = g.world;
+    let best = null, bd = 9;
+    for (const it of g.items.values()) {
+      if (it.container && !w.isContainerOpen(it.container)) continue;
+      if (Math.abs(it.y - this.y) > 1.5) continue;
+      const d = Math.hypot(it.x - this.x, it.z - this.z);
+      if (d < bd && !w.losBlocked(this.x, this.z, it.x, it.z, 0.9, this.y)) { bd = d; best = it; }
+    }
+    return best;
+  }
+
+  kitchenPoint() {
+    const w = this.game.world;
+    const k = w.rooms.find((r) => r.id === 'kitchen' && r.level === w.levelOf(this.y)) || w.rooms.find((r) => r.id === 'kitchen');
+    if (!k || Math.random() < 0.35) return this.randomRoomPoint();
+    const p = (w.navs[k.level] || w.nav).randomPointIn(k.rect, 0.45);
+    return { x: p.x, z: p.z, level: k.level || 0 };
+  }
+
+  squatterDecide(p) {
+    this.target = p.id; this.lastSeenT = 0; this.lastKnown = { x: p.x, z: p.z, y: p.y || 0 };
+    this.decideT = rand(4, 7);
+    this.path = null;
+    // now and then grab furniture and throw it, like grandpa
+    if (Math.random() < 0.12 && this.findFurniture(8)) {
+      this.throwMode = true; this.thrownOnce = false; this.throwT = 0;
+      this.state = 'fetch'; this.reserve = null;
+      this.say('alert');
+      return;
+    }
+    if (Math.random() < this.def.aggro) { this.state = 'attack'; this.say('alert', 0.7); }
+    else { this.state = 'flee'; this.fleeGoal = null; this.timer = 0; this.say('flee', 0.7); }
+  }
+
+  updateSquatter(dt) {
+    const g = this.game, w = g.world;
+    if (this.throwMode) {
+      this.throwT += dt;
+      this.updateGrandpa(dt);
+      if ((this.thrownOnce && this.state !== 'recover') || this.state === 'idle' || this.state === 'chase' || this.throwT > 25) {
+        this.dropFurniture();
+        this.throwMode = false; this.state = 'wander'; this.wander = null; this.reserve = null;
+      }
+      return;
+    }
+    const tgt = this.targetPlayer();
+    if (this.target && (!tgt || tgt.dead)) { this.target = null; if (this.state === 'attack' || this.state === 'flee') this.state = 'wander'; }
+    // eat / patch up when hurt
+    if (this.heldItem && ITEMS[this.heldItem]?.kind === 'heal' && this.hp < 60 && this.cd <= 0) {
+      this.act('use'); this.cd = 1.2;
+      this.hp = Math.min(100, this.hp + ITEMS[this.heldItem].heal);
+      this.heldItem = null;
+      this.say('eat', 0.6);
+    }
+    switch (this.state) {
+      case 'wander': {
+        this.wanderT -= dt;
+        if (!this.wander || this.wanderT <= 0) { this.wander = this.kitchenPoint(); this.wanderT = rand(4, 9); this.path = null; }
+        if (this.navTo(this.wander.x, this.wander.z, this.def.walk, dt, 99, 0.35, this.wander.level)) this.stop();
+        if (this.bubbleT <= 0) { this.say('idle', 0.4); this.bubbleT = rand(9, 16); }
+        if (this.thinkT <= 0) {
+          this.thinkT = 0.35;
+          const v = this.visiblePlayers(this.def.sight, 5, Math.PI * 1.2);
+          if (v.length) { this.squatterDecide(v[0].p); break; }
+          if (this.timer > 2.5) {
+            this.timer = 0;
+            if (!this.heldItem && Math.random() < 0.55) {
+              const it = this.findItem();
+              if (it) { this.itemGoal = it.id; this.state = 'getItem'; this.path = null; }
+            } else if (this.heldItem && Math.random() < 0.07) this.dropItem();
+          }
+        }
+        break;
+      }
+      case 'getItem': {
+        const it = g.items.get(this.itemGoal);
+        if (!it || this.heldItem) { this.state = 'wander'; break; }
+        if (Math.hypot(it.x - this.x, it.z - this.z) < 0.75) {
+          this.stop();
+          this.act('lift');
+          g.bcast({ e: 'idel', id: it.id });
+          this.heldItem = it.type;
+          this.say('pick', 0.6);
+          this.state = 'wander'; this.timer = 0;
+        } else this.navTo(it.x, it.z, this.def.walk * 1.4, dt, 99, 0.5, w.levelOf(it.y));
+        if (this.thinkT <= 0) {
+          this.thinkT = 0.35;
+          const v = this.visiblePlayers(this.def.sight, 5, Math.PI * 1.2);
+          if (v.length) this.squatterDecide(v[0].p);
+        }
+        break;
+      }
+      case 'attack': {
+        if (!tgt) { this.state = 'wander'; break; }
+        const d = Math.hypot(tgt.x - this.x, tgt.z - this.z);
+        const vis = this.canSee(tgt);
+        if (vis) { this.lastSeenT = 0; this.lastKnown = { x: tgt.x, z: tgt.z, y: tgt.y || 0 }; }
+        if (this.lastSeenT > 6) { this.state = 'wander'; this.target = null; break; }
+        this.decideT -= dt;
+        if (this.decideT <= 0 && vis) { this.squatterDecide(tgt); break; }
+        const held = this.heldItem ? ITEMS[this.heldItem] : null;
+        if (held && held.kind === 'throw' && vis && d > 3.5 && d < 12 && this.cd <= 0) {
+          // throw the grenade it picked up
+          this.stop(); this.face(tgt.x, tgt.z, dt, 20);
+          this.act('grenade'); this.cd = 2.5;
+          this.heldItem = null;
+          this.game.hostIntruderGrenade(this, tgt);
+          break;
+        }
+        const melee = held && held.kind === 'melee' ? held : null;
+        const range = melee ? melee.range : 1.4;
+        if (d < range && vis) {
+          this.stop();
+          this.face(tgt.x, tgt.z, dt, 16);
+          if (this.cd <= 0) {
+            this.act(melee ? 'swing' : 'punch');
+            this.cd = (melee ? melee.cd : 0.8) + 0.5 + (1 - this.diff) * 0.5;
+            this.pendingHit = { t: melee ? 0.2 : 0.13, dmg: melee ? Math.round(melee.dmg * this.def.wpn) : this.def.fist, range: range + 0.35 };
+          }
+        } else this.navTo(this.lastKnown.x, this.lastKnown.z, this.def.run, dt, 0.5, range * 0.7, w.levelOf(this.lastKnown.y ?? this.y));
+        break;
+      }
+      case 'flee': {
+        this.decideT -= dt;
+        const v = this.visiblePlayers(this.def.sight + 2, 6);
+        const threat = v.length ? v[0].p : null;
+        if (threat && (!this.fleeGoal || this.timer > 3)) { this.fleeGoal = this.pickFleePoint(threat); this.timer = 0; this.path = null; }
+        if (this.fleeGoal) {
+          if (this.navTo(this.fleeGoal.x, this.fleeGoal.z, this.def.run, dt, 99, 0.5, this.fleeGoal.level)) {
+            this.stop();
+            if (!threat && this.timer > 2.5) { this.state = 'wander'; this.target = null; }
+          }
+        } else this.state = 'wander';
+        if (threat && this.decideT <= 0) this.squatterDecide(threat);
+        break;
+      }
+      default: this.state = 'wander';
+    }
+  }
+
   /** Called on a new host after migration: rebuild a sane AI state from replicated data. */
   resumeAsHost() {
     this.path = null;
@@ -787,6 +985,8 @@ export class Intruder {
       const f = this.game.world.furniture.find((ff) => ff.state === 'carried' && ff.carrier === this.id);
       this.furn = f || null;
       this.state = this.furn ? 'carry' : 'idle';
+    } else if (this.type === 'squatter') {
+      this.throwMode = false; this.state = 'wander'; this.target = null;
     } else if (this.type === 'grandma') {
       this.state = this.teddy ? 'leave' : 'stand';
       this.happy = this.teddy;
@@ -807,7 +1007,7 @@ export class Intruder {
     if (this.teddy) flags |= 16;
     if (this.gone) flags |= 32;
     return [this.id, TYPE_CODES.indexOf(this.type), +this.x.toFixed(2), +this.z.toFixed(2), +this.y.toFixed(2), +this.rot.toFixed(2),
-      Math.round(this.hp), flags, this.actionSeq, ACTIONS.indexOf(this.actionName), +this.animSpeed.toFixed(1)];
+      Math.round(this.hp), flags, this.actionSeq, ACTIONS.indexOf(this.actionName), +this.animSpeed.toFixed(1), this.heldItem || ''];
   }
   applySnap(s, first = false) {
     this.tx = s[2]; this.tz = s[3]; this.ty = s[4]; this.trot = s[5];
@@ -822,6 +1022,7 @@ export class Intruder {
     this.teddy = !!(f & 16);
     this.gone = !!(f & 32);
     this.netSpeed = s[10];
+    this.heldItem = s[11] || null;
     if (s[8] !== this.actionSeq) {
       this.actionSeq = s[8];
       const a = ACTIONS[s[9]];
@@ -850,6 +1051,10 @@ export class Intruder {
     if (this.type === 'grandma') {
       if (this.teddy && r.heldType !== 'teddy') setHeld(r, 'teddy', makeItemMesh);
       a.hold = this.teddy;
+    } else if (this.type === 'squatter') {
+      const want = this.dead ? null : this.heldItem;
+      if (r.heldType !== want) setHeld(r, want, makeItemMesh);
+      a.hold = !!want && !this.carry;
     }
     animateRig(r, dt);
     if (this.dead && this.deadT !== undefined) {

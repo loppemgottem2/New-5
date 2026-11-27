@@ -244,3 +244,5 @@ input { font-family: inherit; user-select: text; -webkit-user-select: text; }
 #gameover { background: rgba(40, 0, 0, 0.6); z-index: 45; }
 #gameover .go-title { font-family: 'Creepster', 'Rubik', cursive; font-size: clamp(30px, 8vh, 54px); color: #ff6a6a; margin: 0 0 6px; }
 #gameover .go-sub { color: var(--muted); font-size: 14px; margin-top: -8px; }
+
+.set-note { display: block; font-size: 11px; color: var(--muted); margin-top: 2px; }

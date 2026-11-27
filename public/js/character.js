@@ -7,7 +7,7 @@ export const LOOK_OPTIONS = {
   body: [['m', 'Masc'], ['f', 'Fem']],
   skin: ['#f6d7c3', '#eec1a0', '#e0ac85', '#c68a5e', '#a5694a', '#7b4a32', '#55321f', '#3b2216'],
   hair: [['bald', 'Bald'], ['buzz', 'Buzz'], ['short', 'Short'], ['messy', 'Messy'], ['spiky', 'Spiky'], ['long', 'Long'],
-    ['ponytail', 'Ponytail'], ['bun', 'Bun'], ['curly', 'Curly'], ['afro', 'Afro']],
+    ['ponytail', 'Ponytail'], ['bun', 'Bun'], ['curly', 'Curly'], ['afro', 'Afro'], ['wild', 'Crazy']],
   hairColor: ['#151210', '#3a2618', '#6b4426', '#a8743a', '#e0c06e', '#b5442a', '#d8d8d8', '#7b3fa0', '#2c6fb5'],
   eyes: [['round', 'Round'], ['narrow', 'Narrow'], ['big', 'Big'], ['sleepy', 'Sleepy']],
   eyeColor: ['#3a2414', '#5c8a3a', '#3a6fb0', '#7a7a7a', '#121212'],
@@ -122,6 +122,11 @@ export function buildHumanoid(lookIn = {}) {
     knee.position.y = -0.42;
     hip.add(knee);
     mesh(cap(0.054, 0.29), showLegSkin ? mats.skin : mats.pants, knee, 0, -0.19, 0);
+    if (look.dirty) {
+      const mud = std('#4a3b26', 1);
+      const m1 = mesh(sph(0.04, 8, 6), mud, knee, s * 0.01, -0.08, 0.05); m1.scale.set(1, 1.4, 0.35);
+      const m2 = mesh(sph(0.035, 8, 6), mud, hip, -s * 0.02, -0.26, 0.06); m2.scale.set(1, 1.2, 0.35);
+    }
     if (look.pants === 'shorts') {
       // shorts cuff
       mesh(cyl(0.07, 0.072, 0.05), mats.pants, hip, 0, -0.36, 0);
@@ -188,6 +193,17 @@ export function buildHumanoid(lookIn = {}) {
       const a = (i / 7) * Math.PI * 2;
       addFp(mesh(sph(0.012, 6, 4), flower, spine, Math.sin(a) * 0.16, 0.13 + (i % 3) * 0.12, Math.cos(a) * 0.1));
     }
+  }
+  if (look.dirty) {
+    const dirt = std('#3e3222', 1), dirt2 = std('#5a4a30', 1);
+    const spots = [[0.07, 0.2, 0.095], [-0.09, 0.32, 0.09], [0.03, 0.4, -0.1], [-0.05, 0.12, -0.1], [0.12, 0.08, 0.06]];
+    spots.forEach(([x, y, z], i) => {
+      const m = addFp(mesh(sph(0.04 + (i % 2) * 0.015, 8, 6), i % 2 ? dirt : dirt2, spine, x, y, z));
+      m.scale.set(1, 0.8, 0.25);
+      m.lookAt(m.position.x * 3, m.position.y, m.position.z * 3);
+    });
+    // a rip in the shirt
+    addFp(mesh(box(0.06, 0.012, 0.012), std('#1a1410'), spine, -0.04, 0.24, 0.106)).rotation.z = 0.5;
   }
   if (look.shawl) {
     const shawl = addFp(mesh(cap(0.155, 0.1), std(look.shawl, 1), spine, 0, 0.43, -0.012));
@@ -341,6 +357,24 @@ export function buildHumanoid(lookIn = {}) {
       hairCap(0.12, -0.22);
       const a = mesh(sph(0.16, 18, 14), hm, head, 0, 0.18, -0.075);
       a.scale.set(1.05, 0.95, 0.95);
+      break;
+    }
+    case 'wild': {
+      // crazy hair: clumps and spikes sticking out every which way
+      hairCap(0.12, -0.24);
+      let seed = look.hairSeed || 7;
+      const r = () => { const x = Math.sin(seed++ * 12.9898) * 43758.5453; return x - Math.floor(x); };
+      for (let i = 0; i < 16; i++) {
+        const a = r() * Math.PI * 2, el = 0.15 + r() * 1.2;
+        const dx = Math.sin(a) * Math.cos(el), dy = Math.sin(el), dz = Math.cos(a) * Math.cos(el);
+        if (dz > 0.55 && dy < 0.55) continue; // keep the face clear
+        const len = 0.06 + r() * 0.09;
+        const c = mesh(cone(0.026 + r() * 0.02, len), hm, head, dx * 0.11, 0.12 + dy * 0.11, dz * 0.11 - 0.01);
+        c.lookAt(c.position.x + dx, c.position.y + dy, c.position.z + dz);
+        c.rotateX(Math.PI / 2);
+        c.position.addScaledVector(new THREE.Vector3(dx, dy, dz), len * 0.4);
+      }
+      for (let i = 0; i < 5; i++) mesh(sph(0.04, 8, 6), hm, head, (r() - 0.5) * 0.2, 0.2 + r() * 0.05, -0.02 - r() * 0.08).scale.set(1.2, 0.8, 1);
       break;
     }
     case 'balding': {

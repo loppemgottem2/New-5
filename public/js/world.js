@@ -330,6 +330,69 @@ export class World {
     dl.shadow.bias = -0.0005;
     dl.shadow.normalBias = 0.045;
     this.sun = dl;
+    // stars (only visible at night)
+    const sp = [];
+    for (let i = 0; i < 700; i++) {
+      const u = Math.random() * Math.PI * 2, v = Math.random() * 0.95 + 0.05;
+      const r = Math.sqrt(1 - v * v);
+      sp.push(Math.cos(u) * r * 300, v * 300, Math.sin(u) * r * 300);
+    }
+    const sg = new THREE.BufferGeometry();
+    sg.setAttribute('position', new THREE.Float32BufferAttribute(sp, 3));
+    this.stars = new THREE.Points(sg, new THREE.PointsMaterial({ color: '#ffffff', size: 1.6, sizeAttenuation: false, fog: false, transparent: true, opacity: 0.9, depthWrite: false }));
+    this.stars.renderOrder = -9;
+    this.stars.visible = false;
+    scene.add(this.stars);
+    this.hemiOut = 0.55; this.hemiIn = 0.26; this.windowMul = 1; this.exposure = 1.05;
+  }
+
+  /** midnight (moonlight), sunset, or day. */
+  setTimeOfDay(t) {
+    const P = {
+      day: {
+        sky: ['#3d7fd0', '#86bce9', '#d9ecf7', '#8a9a7a'], fog: ['#bdd3e4', 70, 280],
+        hemi: ['#c4dcff', '#6e5e44'], hemiOut: 1.15, hemiIn: 0.42, sun: ['#fff3df', 3.3], dir: [-0.35, 0.85, 0.42],
+        disc: ['#fffbe8', 8], stars: false, lamps: 0, windowMul: 1.7, exposure: 1.0,
+      },
+      sunset: {
+        sky: ['#26306a', '#c46e86', '#f8a764', '#4a3540'], fog: ['#8f6a78', 40, 210],
+        hemi: ['#9aa0d4', '#5a4838'], hemiOut: 0.8, hemiIn: 0.32, sun: ['#ffbb84', 2.9], dir: [-0.55, 0.32, 0.78],
+        disc: ['#ffd9a0', 9], stars: false, lamps: 1.0, windowMul: 1.0, exposure: 1.12,
+      },
+      midnight: {
+        sky: ['#02040b', '#081026', '#18213d', '#04050a'], fog: ['#0a0e1c', 25, 150],
+        hemi: ['#4a5c94', '#121220'], hemiOut: 0.38, hemiIn: 0.12, sun: ['#a8bcff', 0.6], dir: [0.45, 0.6, 0.66],
+        disc: ['#eef2ff', 5], stars: true, lamps: 2.4, windowMul: 0.3, exposure: 1.15,
+      },
+    }[t] || null;
+    if (!P) return;
+    this.timeOfDay = t;
+    const [top, mid, hor, bot] = P.sky.map((c) => new THREE.Color(c));
+    const pos = this.sky.geometry.attributes.position, col = this.sky.geometry.attributes.color;
+    const c = new THREE.Color();
+    for (let i = 0; i < pos.count; i++) {
+      const y = pos.getY(i) / 320;
+      if (y > 0.35) c.copy(mid).lerp(top, Math.min(1, (y - 0.35) / 0.5));
+      else if (y > 0.02) c.copy(hor).lerp(mid, (y - 0.02) / 0.33);
+      else c.copy(hor).lerp(bot, Math.min(1, -y * 6));
+      col.setXYZ(i, c.r, c.g, c.b);
+    }
+    col.needsUpdate = true;
+    this.scene.fog.color.set(P.fog[0]); this.scene.fog.near = P.fog[1]; this.scene.fog.far = P.fog[2];
+    this.hemi.color.set(P.hemi[0]); this.hemi.groundColor.set(P.hemi[1]);
+    this.hemiOut = P.hemiOut; this.hemiIn = P.hemiIn;
+    this.hemi.intensity = P.hemiOut;
+    this.sun.color.set(P.sun[0]); this.sun.intensity = P.sun[1];
+    const d = new THREE.Vector3(...P.dir).normalize();
+    this.sun.position.set(d.x * 40, d.y * 40, -18 + d.z * 40);
+    this.sunMesh.position.copy(d).multiplyScalar(300);
+    this.sunMesh.lookAt(0, 0, 0);
+    this.sunMesh.material.color.set(P.disc[0]);
+    this.sunMesh.scale.setScalar(P.disc[1] / 9);
+    this.stars.visible = P.stars;
+    if (this.lampMat) this.lampMat.emissiveIntensity = P.lamps;
+    this.windowMul = P.windowMul;
+    this.exposure = P.exposure;
   }
 
   setQuality(q) {
@@ -370,7 +433,8 @@ export class World {
     this.addRect(77, -40, 80, 36, 99);
     // street lamps
     const pole = M('#2d2f33', { rough: 0.5, metal: 0.6 });
-    const bulb = M('#fff2c8', { emissive: '#ffd890', ei: 1.4 });
+    const bulb = new THREE.MeshStandardMaterial({ color: '#fff2c8', emissive: '#ffd890', emissiveIntensity: 1.0 });
+    this.lampMat = bulb;
     for (let x = -60; x <= 60; x += 24) {
       for (const z of [-4.4, 4.4]) {
         const xx = x + (z > 0 ? 12 : 0);
@@ -557,6 +621,7 @@ export class World {
     this.exitPoints = [];
     this.stairs = [];
     this.hole = null;
+    this.doorDefs = [];
   }
 
   buildHouse(spec) {
@@ -897,13 +962,14 @@ export class World {
 
   buildDoors(list) {
     for (const [id, name, axis, c, a0, a1, sign, color] of list) {
+      this.doorDefs.push({ id, axis, c, a0, a1, sign, base: this.yb });
       const pivot = new THREE.Group();
-      const w = a1 - a0 - 0.02;
-      if (axis === 'x') { pivot.position.set(a0 + 0.01, 0, c); pivot.rotation.y = 0; }
-      else { pivot.position.set(c, 0, a0 + 0.01); pivot.rotation.y = -Math.PI / 2; }
+      const w = a1 - a0 - 0.05;
+      if (axis === 'x') { pivot.position.set(a0 + 0.025, 0, c); pivot.rotation.y = 0; }
+      else { pivot.position.set(c, 0, a0 + 0.025); pivot.rotation.y = -Math.PI / 2; }
       this.cur.add(pivot);
       const m = M(color, { rough: 0.55 });
-      this.box(w, 2.06, 0.045, m, w / 2, 1.04, 0, pivot, false);
+      this.box(w, 2.05, 0.045, m, w / 2, 1.035, 0, pivot, false);
       for (const py of [0.55, 1.5]) {
         this.box(w * 0.7, 0.6, 0.075, M(new THREE.Color(color).multiplyScalar(0.92).getStyle(), { rough: 0.6 }), w / 2, py, 0, pivot, false).castShadow = false;
       }
@@ -919,9 +985,42 @@ export class World {
     }
   }
 
+  /** Put the switch next to the room's door on the latch side, where the open door doesn't cover it. */
+  placeSwitch(room) {
+    const R = room.rect, eps = 0.02;
+    const doors = this.doorDefs.filter((d) => Math.abs(d.base - room.base) < 0.5 && (d.axis === 'z'
+      ? (Math.abs(d.c - R.x0) < eps || Math.abs(d.c - R.x1) < eps) && d.a0 >= R.z0 - eps && d.a1 <= R.z1 + eps
+      : (Math.abs(d.c - R.z0) < eps || Math.abs(d.c - R.z1) < eps) && d.a0 >= R.x0 - eps && d.a1 <= R.x1 + eps));
+    if (!doors.length) return room.switchPos;
+    const otherRoom = (d) => {
+      const cx = d.axis === 'z' ? d.c : (d.a0 + d.a1) / 2, cz = d.axis === 'z' ? (d.a0 + d.a1) / 2 : d.c;
+      const inX = d.axis === 'z' ? ((R.x0 + R.x1) / 2 > d.c ? -0.4 : 0.4) : 0, inZ = d.axis === 'x' ? ((R.z0 + R.z1) / 2 > d.c ? -0.4 : 0.4) : 0;
+      return this.rooms.find((r) => r !== room && Math.abs(r.base - room.base) < 0.5 && pointInRect(cx + inX, cz + inZ, r.rect));
+    };
+    doors.sort((a, b) => {
+      const score = (d) => (d.id === 'door_front' ? -3 : 0) + (/^hall/.test(otherRoom(d)?.id || '') ? -2 : 0);
+      return score(a) - score(b);
+    });
+    const d = doors[0];
+    const t = WALL_T / 2 + 0.015;
+    if (d.axis === 'z') {
+      const sg = (R.x0 + R.x1) / 2 > d.c ? 1 : -1;
+      if (d.a1 + 0.3 <= R.z1 - 0.25) return { x: d.c + sg * t, z: d.a1 + 0.3, nx: sg, nz: 0 };
+      if (d.a0 - 0.3 >= R.z0 + 0.25) return { x: d.c + sg * t, z: d.a0 - 0.3, nx: sg, nz: 0 };
+      const zw = Math.abs(R.z1 - d.a1) < Math.abs(R.z0 - d.a0) ? R.z1 : R.z0, nz = zw === R.z1 ? -1 : 1;
+      return { x: d.c + sg * (d.a1 - d.a0 + 0.2), z: zw + nz * t, nx: 0, nz };
+    }
+    const sg = (R.z0 + R.z1) / 2 > d.c ? 1 : -1;
+    if (d.a1 + 0.3 <= R.x1 - 0.25) return { x: d.a1 + 0.3, z: d.c + sg * t, nx: 0, nz: sg };
+    if (d.a0 - 0.3 >= R.x0 + 0.25) return { x: d.a0 - 0.3, z: d.c + sg * t, nx: 0, nz: sg };
+    const xw = Math.abs(R.x1 - d.a1) < Math.abs(R.x0 - d.a0) ? R.x1 : R.x0, nx = xw === R.x1 ? -1 : 1;
+    return { x: xw + nx * t, z: d.c + sg * (d.a1 - d.a0 + 0.2), nx, nz: 0 };
+  }
+
   buildLights(L) {
     const H = L.wallH;
     for (const room of this.rooms) {
+      room.switchPos = this.placeSwitch(room);
       const { x0, x1, z0, z1 } = room.rect;
       const cx = (x0 + x1) / 2, cz = (z0 + z1) / 2;
       const size = Math.max(x1 - x0, z1 - z0);
@@ -1100,13 +1199,12 @@ export class World {
     const B = (along, h, y, a) => (axis === 'x'
       ? this.box(along, h, T, trim, a, y, c + off)
       : this.box(T, h, along, trim, c + off, y, a));
-    // top
-    B(len + 0.16, 0.08, o.y1 + 0.04, mid);
-    // sides
-    B(0.08, o.y1 - o.y0, (o.y0 + o.y1) / 2, o.a0 - 0.04);
-    B(0.08, o.y1 - o.y0, (o.y0 + o.y1) / 2, o.a1 + 0.04);
+    // top + sides overlap 2cm into the opening (no coplanar faces with the wall cut = no z-fighting)
+    B(len + 0.16, 0.1, o.y1 + 0.03, mid);
+    B(0.1, o.y1 - o.y0, (o.y0 + o.y1) / 2, o.a0 - 0.03);
+    B(0.1, o.y1 - o.y0, (o.y0 + o.y1) / 2, o.a1 + 0.03);
     if (o.type === 'window') {
-      B(len + 0.2, 0.05, o.y0 - 0.025, mid); // sill
+      B(len + 0.2, 0.06, o.y0 - 0.02, mid); // sill
       const glass = M('#a8c4d8', { transparent: true, opacity: 0.18, rough: 0.05, metal: 0.1 });
       const gm = axis === 'x'
         ? this.box(len, o.y1 - o.y0, 0.02, glass, mid, (o.y0 + o.y1) / 2, c)
@@ -1455,7 +1553,7 @@ export class World {
     for (const w of this.windows) {
       if (room && (w.level !== (room.level || 0) || !pointInRect(w.x - w.nx * 0.3, w.z - w.nz * 0.3, room.rect))) continue;
       const d2 = (x - w.x) ** 2 + (z - w.z) ** 2;
-      L += (w.sun * w.len * 0.25) / (1 + d2 * 0.35);
+      L += (w.sun * w.len * 0.25 * (this.windowMul ?? 1)) / (1 + d2 * 0.35);
     }
     return L;
   }

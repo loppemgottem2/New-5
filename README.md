@@ -43,7 +43,7 @@ Every round you come home to one of these premade houses, picked at random:
 - **Duplex apartment**: a two-story building where your apartment is either upstairs (outside stairs)
   or downstairs; the other apartment is empty and locked
 
-The intruders spawn once per round, in random rooms, each with a random difficulty (most are average or
+Each round mixes the intruder types (no more 4 Grandpas in a row). The intruders spawn once per round, in random rooms, each with a random difficulty (most are average or
 worse, a few are tough). Clear them all and you move to a new house. Get knocked out with other players
 still alive and you spectate with a flying camera until the next house. If you're the only player
 left, it's game over and you restart. Every player sends a heartbeat, and the player list in the top
@@ -60,6 +60,10 @@ evening sun coming through the windows.
 - **Grandma**: stands still and won't leave. Hold a weapon near her and she runs away from you.
   Scare her enough and she runs out the front door. Or find the **Teddy Bear** somewhere in the
   house and give it to her, and she happily walks out.
+- **Squatter**: random scruffy looks (dirty clothes, often crazy hair). Hangs around the kitchen, picks
+  up items like you do (one at a time), drops them, and uses them on you: weapons, grenades, or healing
+  itself. When it spots you it randomly fights or runs, and now and then throws furniture. It drops
+  whatever it's holding when it goes down.
 - **The Hider**: an old to middle-aged man in a brown sweater and jeans, carrying a hatchet. He
   works out the darkest spot in the house (lights off, far from windows) and hides there. Step into his room, even in the dark,
   and he chases you down. Throw a **grenade** into his room from the doorway first.
@@ -67,6 +71,11 @@ evening sun coming through the windows.
 New, bigger waves keep coming after each cleared wave. Items spawn around the house: grenades,
 teddy bears, a first aid kit, sodas in the fridge, a kitchen knife, a frying pan and a flashlight.
 Outside you'll find a broom, rake, shovel, baseball bat and golf club.
+
+### Time of day
+
+Settings has a Time of day option: midnight (moonlight and stars), sunset, or day. In multiplayer
+the host's choice is used for everyone.
 
 ### Multiplayer
 

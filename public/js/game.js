@@ -119,7 +119,7 @@ export class Game {
     if (this.me) { this.scene.remove(this.me.rig.root); disposeRig(this.me.rig); }
     this.intruders.clear(); this.items.clear(); this.grenades.clear(); this.remotes.clear();
     this.world.spot.intensity = 0;
-    this.world.hemi.intensity = 0.55;
+    this.world.hemi.intensity = this.world.hemiOut;
     this.hud.showGameOver(false);
     this.hud.showSpectate(false);
     this.hud.setRoster([]);
@@ -237,6 +237,12 @@ export class Game {
       case 'house': {
         if (!host) return;
         this.applyHouse(e.spec, true);
+        break;
+      }
+      case 'tod': {
+        if (!host) return;
+        if (this.world.houseSpec) this.world.houseSpec.time = e.t;
+        this.world.setTimeOfDay(e.t);
         break;
       }
       case 'hb': {
@@ -404,7 +410,7 @@ export class Game {
     let kind = pick(HOUSE_KINDS);
     if (kind === this.lastKind && Math.random() < 0.6) kind = pick(HOUSE_KINDS);
     this.lastKind = kind;
-    const spec = { kind, floor: kind === 'duplex' ? (Math.random() < 0.5 ? 1 : 0) : 0, seed: Math.floor(Math.random() * 1e9) };
+    const spec = { kind, floor: kind === 'duplex' ? (Math.random() < 0.5 ? 1 : 0) : 0, seed: Math.floor(Math.random() * 1e9), time: this.settings.time || 'sunset' };
     this.wave = (this.wave || 0) + 1;
     this.phase = 'intro';
     this.phaseT = 7;
@@ -424,8 +430,17 @@ export class Game {
     this.fx = [];
     this.hud.clearWorldUI();
     this.world.buildHouse(spec);
+    this.world.setTimeOfDay(spec.time || 'sunset');
     if (respawn || this.me.dead) this.respawn();
     this.hud.toast(`${HOUSE.name}: you made it home... but the door is unlocked.`, 'big', 3800);
+  }
+
+  /** Host changed the time of day in settings: apply for everyone in the server. */
+  setTimeOfDay(t) {
+    if (!this.running || !this.isHost) return false;
+    if (this.world.houseSpec) this.world.houseSpec.time = t;
+    this.bcast({ e: 'tod', t });
+    return true;
   }
 
   respawn() {
@@ -486,6 +501,19 @@ export class Game {
   hostFx(k, x, z) { this.bcast({ e: 'fx', k, x: +x.toFixed(1), z: +z.toFixed(1) }); }
   hostToast(t, c = '', d = 2800, snd) { this.bcast({ e: 'toast', t, c, d, snd }); }
   hostDamagePlayer(pid, amount, x, z, src) { this.sendTo(pid, { e: 'dmg', a: Math.round(amount), x, z, s: src }); }
+
+  /** A squatter lobs a grenade it picked up at a player. */
+  hostIntruderGrenade(intr, tgt) {
+    const sx = intr.x + Math.sin(intr.rot) * 0.4, sz = intr.z + Math.cos(intr.rot) * 0.4, sy = intr.y + 1.6;
+    const ang = rand(0, Math.PI * 2), spread = rand(0, 1) * (0.5 + (1 - intr.diff) * 1.5);
+    const tx = tgt.x + Math.cos(ang) * spread, tz = tgt.z + Math.sin(ang) * spread;
+    const dx = tx - sx, dz = tz - sz, d = Math.max(1, Math.hypot(dx, dz));
+    const t = clamp(d / 9, 0.5, 1.4);
+    const vy = ((tgt.y || 0) + 0.2 - sy + 0.5 * 14 * t * t) / t;
+    const id = this.newId('g');
+    this.bcast({ e: 'gren', id, x: +sx.toFixed(2), y: +sy.toFixed(2), z: +sz.toFixed(2), vx: +(dx / t).toFixed(2), vy: +vy.toFixed(2), vz: +(dz / t).toFixed(2), owner: intr.id, fuse: 2.4 });
+    this.hostSay(intr.id, pick(['Catch!', 'Fire in the hole!', 'Heads up!']));
+  }
 
   hostIntruderDown(intr, how, byId) {
     this.clearedTotal++;
@@ -572,15 +600,16 @@ export class Game {
     this.phaseT = 0;
     const counts = { small: [2, 3], medium: [3, 4], large: [4, 6], duplex: [3, 4] }[HOUSE.kind] || [3, 4];
     const count = counts[0] + Math.floor(Math.random() * (counts[1] - counts[0] + 1));
-    const types = ['grandpa'];
-    while (types.length < count) types.push(pick(['grandpa', 'grandpa', 'grandma', 'hider']));
-    let hiders = 0, grandmas = 0;
-    for (let i = 0; i < types.length; i++) {
-      if (types[i] === 'hider' && ++hiders > (HOUSE.kind === 'large' ? 2 : 1)) types[i] = 'grandpa';
-      if (types[i] === 'grandma' && ++grandmas > 2) types[i] = 'grandpa';
+    // variety first: every type at most once until all four are in, then never more than two of a kind
+    const all = ['grandpa', 'grandma', 'hider', 'squatter'];
+    const types = shuffle([...all]).slice(0, Math.min(count, all.length));
+    const cap = { grandpa: 2, grandma: 1, hider: HOUSE.kind === 'large' ? 2 : 1, squatter: 2 };
+    while (types.length < count) {
+      const opts = all.filter((t) => types.filter((x) => x === t).length < cap[t]);
+      types.push(opts.length ? pick(opts) : 'squatter');
     }
-    hiders = types.filter((t) => t === 'hider').length;
-    grandmas = types.filter((t) => t === 'grandma').length;
+    const hiders = types.filter((t) => t === 'hider').length;
+    const grandmas = types.filter((t) => t === 'grandma').length;
     const yb = w.unitBase;
     const hideRooms = new Set();
     for (const type of shuffle(types)) {
@@ -596,7 +625,8 @@ export class Game {
         this.hostSetInter('sw_' + best.room.id, false);
         continue;
       }
-      const room = pick(w.rooms);
+      const kitchen = w.rooms.find((r) => r.id === 'kitchen');
+      const room = type === 'squatter' && kitchen && Math.random() < 0.6 ? kitchen : pick(w.rooms);
       const p = (w.navs[room.level] || w.nav).randomPointIn(room.rect, 0.5);
       this.intruders.set(id, new Intruder(this, id, type, p.x, p.z, rand(0, 6.28), diff, room.base ?? yb));
     }
@@ -1326,7 +1356,7 @@ export class Game {
     // indoors the sky light is blocked by the roof: dim ambient so rooms with the lights off are dark
     const cp = this.camera.position;
     const inside = this.world.isInside(cp.x, cp.z) && cp.y < HOUSE.top;
-    this.world.hemi.intensity = damp(this.world.hemi.intensity, inside ? 0.26 : 0.55, 4, dt);
+    this.world.hemi.intensity = damp(this.world.hemi.intensity, inside ? this.world.hemiIn : this.world.hemiOut, 4, dt);
     this.updateHUD(dt);
   }
 

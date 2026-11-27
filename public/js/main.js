@@ -15,7 +15,7 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* ignore */ } },
 };
 
-const settings = Object.assign({ quality: 'med', sens: 1, volume: 0.7, invert: false, vibrate: true, fps: false }, store.get('hoi_settings', {}));
+const settings = Object.assign({ quality: 'med', sens: 1, volume: 0.7, invert: false, vibrate: true, fps: false, time: 'sunset' }, store.get('hoi_settings', {}));
 let look = Object.assign({}, DEFAULT_LOOK, store.get('hoi_look', {}));
 let playerName = store.get('hoi_name', 'Player' + Math.floor(1000 + Math.random() * 9000));
 
@@ -81,6 +81,7 @@ async function boot() {
   hud.onMenu = () => exitToMenu();
   window.__hoi = { game, world, hud, scene, camera };
   setVolume(settings.volume);
+  world.setTimeOfDay(settings.time);
   setupMenuActors();
   progress(85, 'Compiling shaders...');
   await nextFrame();
@@ -258,6 +259,7 @@ async function autoPlay() {
 
 function exitToMenu(msg) {
   if (game.running) game.stop();
+  world.setTimeOfDay(settings.time);
   $('settings').classList.remove('ingame');
   setMenuActors(true);
   show(msg ? 'play' : 'menu');
@@ -274,6 +276,15 @@ function bindSettings() {
     resize();
   }));
   refreshQ();
+  const tod = $('set-time');
+  const refreshT = () => tod.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.v === settings.time));
+  tod.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
+    settings.time = b.dataset.v; refreshT(); saveSettings();
+    if (game.running) {
+      if (!game.setTimeOfDay(settings.time)) hud.toast("Only the host's time of day is used in this server", '', 2500);
+    } else world.setTimeOfDay(settings.time);
+  }));
+  refreshT();
   const sens = $('set-sens'), vol = $('set-vol');
   sens.value = settings.sens; vol.value = settings.volume;
   const upd = () => { $('set-sens-v').textContent = Number(settings.sens).toFixed(1); $('set-vol-v').textContent = Math.round(settings.volume * 100); };
@@ -422,6 +433,7 @@ function frame(dt) {
       camera.lookAt(Math.sin(a) * 6 - 5.5, 2.2, -16);
     }
   }
+  renderer.toneMappingExposure = world.exposure;
   renderer.render(scene, camera);
 }
 function loop(t) {
