@@ -1,0 +1,1342 @@
+// Core gameplay: local player, host-authoritative simulation, replication, items, grenades, waves.
+import * as THREE from 'three';
+import { PLAYER_SPAWN, HOUSE } from './world.js';
+import { buildHumanoid, animateRig, startAction, setHeld, setFirstPerson, disposeRig, flashRig, DEFAULT_LOOK } from './character.js';
+import { ITEMS, FIST, isWeapon, makeItemMesh, makeGroundItem } from './items.js';
+import { Intruder, TYPES, TYPE_CODES } from './ai.js';
+import { HOTBAR, BAG } from './ui.js';
+import { sfx } from './audio.js';
+import { clamp, damp, angDamp, rand, pick, shuffle, circleRect } from './util.js';
+
+const INV_SIZE = HOTBAR + BAG;
+const GRAV = 20;
+const ACTS = ['swing', 'punch', 'grenade', 'use', 'give', 'wave'];
+const SNAP_RATE = 0.1;
+const STATE_RATE = 1 / 12;
+const _v = new THREE.Vector3();
+const _v2 = new THREE.Vector3();
+
+let smokeTex = null;
+function getSmokeTex() {
+  if (smokeTex) return smokeTex;
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const g = c.getContext('2d');
+  const grd = g.createRadialGradient(32, 32, 2, 32, 32, 30);
+  grd.addColorStop(0, 'rgba(255,255,255,1)');
+  grd.addColorStop(0.5, 'rgba(255,255,255,0.45)');
+  grd.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = grd;
+  g.fillRect(0, 0, 64, 64);
+  smokeTex = new THREE.CanvasTexture(c);
+  return smokeTex;
+}
+
+export class Game {
+  constructor({ renderer, scene, camera, world, hud, settings, onExit }) {
+    this.renderer = renderer;
+    this.scene = scene;
+    this.camera = camera;
+    this.world = world;
+    this.hud = hud;
+    this.settings = settings;
+    this.onExit = onExit;
+    this.running = false;
+    this.fx = [];
+    hud.onSlot = (i) => this.selectSlot(i);
+    hud.onPrompt = (t) => this.interact(t);
+    hud.onInvSwap = (a, b) => this.swapSlots(a, b);
+    hud.onInvDrop = (i) => this.dropSlot(i);
+    hud.onInvUse = (i) => { this.useFromInventory(i); };
+  }
+
+  get isHost() { return !this.online || (this.net && this.net.id !== null && this.net.id === this.net.hostId); }
+
+  // =====================================================================
+  start({ net = null, name = 'Player', look = DEFAULT_LOOK } = {}) {
+    this.net = net;
+    this.online = !!net;
+    this.myId = net ? net.id : 'solo';
+    this.name = name;
+    this.look = look;
+    this.world.resetState();
+    this.intruders = new Map();
+    this.items = new Map();
+    this.grenades = new Map();
+    this.remotes = new Map();
+    this.hostQueue = [];
+    this.seq = 0;
+    this.wave = 0; this.phase = 'intro'; this.phaseT = 7; this.clearedTotal = 0; this.remaining = 0;
+    this.snapT = 0; this.stateT = 0; this.fullFurnT = 0;
+    this.time = 0;
+    this.shake = 0;
+    this.fpsT = 0; this.fpsN = 0;
+    this.gotFull = !this.online || this.isHost;
+    const rig = buildHumanoid(look);
+    this.scene.add(rig.root);
+    const sx = PLAYER_SPAWN.x + rand(-1.5, 1.5);
+    this.me = {
+      id: this.myId, rig, pos: new THREE.Vector3(sx, 0, PLAYER_SPAWN.z), vx: 0, vz: 0, vy: 0, grounded: true,
+      yaw: PLAYER_SPAWN.yaw, pitch: 0.18, bodyYaw: PLAYER_SPAWN.yaw, camDist: 3.4, camCur: 3.4,
+      hp: 100, dead: false, deadT: 0, inv: new Array(INV_SIZE).fill(null), sel: -1, cd: 0, pending: null,
+      flashlight: false, speed: 0, interactCd: 0, stepT: 0,
+    };
+    this.camYaw = this.me.yaw;
+    this.hud.setEnabled(true);
+    this.hud.clearWorldUI();
+    this.hud.setHealth(100);
+    this.renderInv();
+    this.hud.showDead(false);
+    if (this.online) {
+      net.onMsg = (from, d) => this.onNet(from, d);
+      net.onEvent = (t, m) => this.onNetEvent(t, m);
+      this.sendHello('all');
+      this.updateServerChip();
+    } else {
+      this.hud.setServer(null);
+    }
+    this.running = true;
+    if (this.isHost) this.hostInit();
+    this.hud.toast('You made it home... but the door is unlocked.', 'big', 3500);
+  }
+
+  stop() {
+    this.running = false;
+    this.hud.setEnabled(false);
+    this.hud.clearWorldUI();
+    this.hud.closeInventory();
+    this.hud.showDead(false);
+    for (const i of this.intruders.values()) i.dispose();
+    for (const it of this.items.values()) this.scene.remove(it.mesh);
+    for (const g of this.grenades.values()) this.scene.remove(g.mesh);
+    for (const r of this.remotes.values()) { this.scene.remove(r.rig.root); disposeRig(r.rig); }
+    for (const f of this.fx) this.scene.remove(f.obj);
+    this.fx = [];
+    if (this.me) { this.scene.remove(this.me.rig.root); disposeRig(this.me.rig); }
+    this.intruders.clear(); this.items.clear(); this.grenades.clear(); this.remotes.clear();
+    this.world.spot.intensity = 0;
+    this.world.hemi.intensity = 0.55;
+    this.world.resetState();
+    if (this.net) {
+      this.net.onMsg = null;
+      this.net.onEvent = null;
+      this.net.leave();
+    }
+    this.net = null;
+  }
+
+  // =====================================================================
+  // networking glue
+  bcast(e) {
+    this.onEvent(this.myId, e);
+    if (this.online) this.net.relay('all', e);
+  }
+  sendTo(pid, e) {
+    if (pid === this.myId) this.onEvent(this.myId, e);
+    else if (this.online) this.net.relay(pid, e);
+  }
+  toHost(m) {
+    if (this.isHost) this.hostQueue.push([this.myId, m]);
+    else this.net.relay('host', { k: 'req', ...m });
+  }
+  fromHost(from) { return from === this.myId ? this.isHost : (this.online && from === this.net.hostId); }
+
+  sendHello(to) {
+    if (!this.online) return;
+    this.net.relay(to, { e: 'hello', name: this.name, look: this.look });
+  }
+  updateServerChip() {
+    if (!this.online) return;
+    this.hud.setServer(this.net.code, this.net.peers.size + 1, this.netPublic);
+  }
+
+  onNet(from, d) {
+    if (!d || typeof d !== 'object') return;
+    if (d.k === 'req') { if (this.isHost) this.hostQueue.push([from, d]); return; }
+    this.onEvent(from, d);
+  }
+
+  onNetEvent(type, m) {
+    if (!this.running) return;
+    switch (type) {
+      case 'peerJoin':
+        this.sendHello(m.id);
+        if (this.isHost) this.sendFull(m.id);
+        this.updateServerChip();
+        break;
+      case 'peerLeave': {
+        const r = this.remotes.get(m.id);
+        if (r) {
+          this.hud.toast(`${r.name} left the server`);
+          this.scene.remove(r.rig.root); disposeRig(r.rig);
+          this.remotes.delete(m.id);
+        }
+        for (const i of this.intruders.values()) if (i.target === m.id) i.target = null;
+        this.updateServerChip();
+        break;
+      }
+      case 'hostChange':
+        if (this.isHost) this.becomeHost();
+        break;
+      case 'disconnect':
+        this.onExit?.('Lost connection to the server.');
+        break;
+      case 'error':
+        this.hud.toast(m.msg || 'Server error', 'bad');
+        break;
+      default: break;
+    }
+  }
+
+  becomeHost() {
+    for (const i of this.intruders.values()) i.resumeAsHost();
+    for (const f of this.world.furniture) {
+      if (f.state === 'flying') { f.state = 'rest'; f.vx = f.vy = f.vz = 0; f.y = this.world.groundAt(f.x, f.z, f.rad, f.y + 0.3); }
+      if (f.state === 'carried' && !this.intruders.get(f.carrier)) { f.state = 'rest'; f.carrier = null; f.y = 0; }
+    }
+    if (this.phase === 'cleared' && this.phaseT <= 0) this.phaseT = 3;
+    this.gotFull = true;
+    this.hud.toast('You are now hosting this server', 'good');
+  }
+
+  sendFull(pid) {
+    const items = [...this.items.values()].map((i) => ({ id: i.id, type: i.type, count: i.count, x: i.x, y: i.y, z: i.z, ry: i.ry, container: i.container, spot: i.spot }));
+    this.net.relay(pid, {
+      e: 'full', wv: this.wave, ph: this.phase, pt: this.phaseT, cl: this.clearedTotal,
+      items, inter: this.world.interStates(), F: this.world.furniture.map((f, i) => this.furnSnap(f, i)),
+      I: [...this.intruders.values()].map((i) => i.snap()), seq: this.seq,
+    });
+  }
+
+  furnSnap(f, i) {
+    return [i, +f.x.toFixed(2), +f.y.toFixed(2), +f.z.toFixed(2), +f.ry.toFixed(2), +f.rx.toFixed(2), +f.rz.toFixed(2), f.state === 'rest' ? 0 : f.state === 'carried' ? 1 : 2, f.carrier || 0];
+  }
+
+  // =====================================================================
+  // events (applied on every client, including the host)
+  onEvent(from, e) {
+    if (!this.running || !e || typeof e.e !== 'string') return;
+    const host = this.fromHost(from);
+    switch (e.e) {
+      case 'hello': {
+        if (from === this.myId) return;
+        const r = this.getRemote(from);
+        r.name = String(e.name || 'Player').slice(0, 14);
+        if (e.look && JSON.stringify(e.look) !== JSON.stringify(r.look)) this.rebuildRemote(r, e.look);
+        if (!r.greeted) { r.greeted = true; this.hud.toast(`${r.name} is in the server`); }
+        break;
+      }
+      case 'p': {
+        if (from === this.myId) return;
+        const r = this.getRemote(from);
+        r.tx = e.x; r.ty = e.y; r.tz = e.z; r.tyaw = e.yaw; r.speed = e.sp; r.hp = e.hp; r.dead = !!e.d;
+        r.flashlight = !!e.fl; r.heldWanted = e.h || null; r.lastT = this.time;
+        if (!r.init) { r.init = true; r.x = e.x; r.y = e.y; r.z = e.z; r.yaw = e.yaw; }
+        break;
+      }
+      case 'act': {
+        const r = this.remotes.get(from);
+        if (r && ACTS.includes(e.n)) startAction(r.rig, e.n);
+        break;
+      }
+      case 'full': {
+        if (!host || this.isHost) return;
+        this.applyFull(e);
+        break;
+      }
+      case 'snap': {
+        if (!host || this.isHost) return;
+        this.applySnap(e);
+        break;
+      }
+      case 'iset': {
+        if (!host) return;
+        const it = this.world.inter.get(e.id);
+        if (!it) return;
+        const was = it.open;
+        this.world.setInter(e.id, !!e.v);
+        if (was !== !!e.v) {
+          const d = this.me.pos.distanceTo(it.pos);
+          if (it.kind === 'switch') { if (d < 12) sfx.sw(); } else sfx.door(d);
+        }
+        break;
+      }
+      case 'iadd': if (host) this.addItemLocal(e.it); break;
+      case 'idel': if (host) this.removeItemLocal(e.id); break;
+      case 'give': {
+        if (!host) return;
+        const left = this.addToInventory(e.type, e.count || 1);
+        sfx.pickup();
+        this.hud.toast(`Picked up ${ITEMS[e.type]?.name || e.type}`, '', 1500);
+        if (left > 0) this.requestDrop(e.type, left);
+        break;
+      }
+      case 'took': {
+        if (!host) return;
+        this.removeFromInventory(e.type, 1);
+        break;
+      }
+      case 'gren': if (host) this.spawnGrenade(e); break;
+      case 'boom': if (host) this.onBoom(e); break;
+      case 'dmg': if (host) this.applyDamage(e); break;
+      case 'toast': if (host) this.hud.toast(e.t, e.c || '', e.d || 2800); if (host && e.snd === 'clear') sfx.clear(); break;
+      case 'say': {
+        if (!host) return;
+        this.hud.bubble(e.id, e.t, 3.2);
+        break;
+      }
+      case 'fx': {
+        if (!host) return;
+        const d = Math.hypot(this.me.pos.x - e.x, this.me.pos.z - e.z);
+        if (e.k === 'hit') sfx.hit(d);
+        else if (e.k === 'throw') sfx.throwF(d);
+        else if (e.k === 'crash') sfx.crash(d);
+        else if (e.k === 'alert') sfx.alert(d);
+        else if (e.k === 'scream') sfx.alert(d * 0.7);
+        break;
+      }
+      default: break;
+    }
+  }
+
+  applyFull(e) {
+    this.gotFull = true;
+    for (const it of this.items.values()) this.scene.remove(it.mesh);
+    this.items.clear();
+    for (const it of e.items || []) this.addItemLocal(it);
+    this.world.applyInterStates(e.inter || {});
+    for (const it of this.world.inter.values()) if (it.pivot) { it.angle = it.open ? it.openAngle : 0; }
+    this.applySnap({ wv: e.wv, ph: e.ph, pt: e.pt, cl: e.cl, I: e.I, F: e.F }, true);
+  }
+
+  applySnap(e, first = false) {
+    this.wave = e.wv; this.phase = e.ph; this.phaseT = e.pt; this.clearedTotal = e.cl;
+    const seen = new Set();
+    for (const s of e.I || []) {
+      const id = s[0];
+      seen.add(id);
+      let i = this.intruders.get(id);
+      if (!i) {
+        i = new Intruder(this, id, TYPE_CODES[s[1]] || 'grandpa', s[2], s[3], s[5]);
+        this.intruders.set(id, i);
+        i.applySnap(s, true);
+      } else i.applySnap(s, first);
+    }
+    for (const [id, i] of this.intruders) if (!seen.has(id)) { i.dispose(); this.intruders.delete(id); }
+    for (const s of e.F || []) {
+      const f = this.world.furniture[s[0]];
+      if (!f) continue;
+      f.tx = s[1]; f.ty = s[2]; f.tz = s[3]; f.ry = s[4]; f.rx = s[5]; f.rz = s[6];
+      f.state = s[7] === 0 ? 'rest' : s[7] === 1 ? 'carried' : 'flying';
+      f.carrier = s[8] || null;
+      if (first) { f.x = f.tx; f.y = f.ty; f.z = f.tz; }
+    }
+  }
+
+  // =====================================================================
+  // remote players
+  getRemote(id) {
+    let r = this.remotes.get(id);
+    if (!r) {
+      const rig = buildHumanoid(DEFAULT_LOOK);
+      this.scene.add(rig.root);
+      r = { id, name: 'Player', look: null, rig, x: 0, y: 0, z: 0, yaw: 0, tx: 0, ty: 0, tz: 0, tyaw: 0, speed: 0, hp: 100, dead: false, init: false, heldWanted: null, flashlight: false, lastT: this.time, vx: 0, vz: 0 };
+      rig.root.visible = false;
+      this.remotes.set(id, r);
+      this.updateServerChip();
+    }
+    return r;
+  }
+  rebuildRemote(r, look) {
+    r.look = look;
+    const vis = r.rig.root.visible;
+    this.scene.remove(r.rig.root);
+    disposeRig(r.rig);
+    r.rig = buildHumanoid(look);
+    r.rig.root.visible = vis;
+    this.scene.add(r.rig.root);
+  }
+
+  /** Players as seen by the AI (host side). */
+  aiPlayers() {
+    if (this._aiCache && this._aiCacheT === this.time) return this._aiCache;
+    const out = [];
+    const me = this.me;
+    const held = me.sel >= 0 ? me.inv[me.sel]?.type : null;
+    if (!me.dead) out.push({ id: this.myId, x: me.pos.x, y: me.pos.y, z: me.pos.z, vx: me.vx, vz: me.vz, dead: false, weapon: isWeapon(held), flashlight: me.flashlight });
+    for (const r of this.remotes.values()) {
+      if (!r.init || r.dead || this.time - r.lastT > 6) continue;
+      out.push({ id: r.id, x: r.x, y: r.y, z: r.z, vx: r.vx, vz: r.vz, dead: false, weapon: isWeapon(r.heldWanted), flashlight: r.flashlight });
+    }
+    this._aiCache = out;
+    this._aiCacheT = this.time;
+    return out;
+  }
+
+  // =====================================================================
+  // HOST
+  hostInit() {
+    for (const o of this.world.outsideItems) this.hostSpawnItem(o.type, o.x, o.y, o.z, { ry: o.ry });
+    this.phase = 'intro';
+    this.phaseT = 7;
+  }
+
+  newId(prefix) { this.seq++; return `${prefix}${this.myId}_${this.seq}`; }
+
+  hostSpawnItem(type, x, y, z, opts = {}) {
+    const it = { id: this.newId('i'), type, count: opts.count || 1, x: +x.toFixed(3), y: +y.toFixed(3), z: +z.toFixed(3), ry: +(opts.ry ?? rand(0, 6.28)).toFixed(2), container: opts.container || null, spot: opts.spot ?? -1 };
+    this.bcast({ e: 'iadd', it });
+    return it.id;
+  }
+  hostSpawnAtSpot(type, filter = () => true) {
+    const used = new Set([...this.items.values()].map((i) => i.spot));
+    const spots = [];
+    this.world.itemSpots.forEach((s, i) => { if (!used.has(i) && filter(s)) spots.push(i); });
+    if (!spots.length) return null;
+    const i = pick(spots);
+    const s = this.world.itemSpots[i];
+    return this.hostSpawnItem(type, s.x, s.y, s.z, { container: s.container, spot: i });
+  }
+  countItems(type) {
+    let n = 0;
+    for (const i of this.items.values()) if (i.type === type) n += i.count;
+    return n;
+  }
+
+  hostSetInter(id, open) {
+    const it = this.world.inter.get(id);
+    if (!it || it.open === !!open) return;
+    this.bcast({ e: 'iset', id, v: open ? 1 : 0 });
+  }
+  hostSay(id, text) { this.bcast({ e: 'say', id, t: text }); }
+  hostFx(k, x, z) { this.bcast({ e: 'fx', k, x: +x.toFixed(1), z: +z.toFixed(1) }); }
+  hostToast(t, c = '', d = 2800, snd) { this.bcast({ e: 'toast', t, c, d, snd }); }
+  hostDamagePlayer(pid, amount, x, z, src) { this.sendTo(pid, { e: 'dmg', a: Math.round(amount), x, z, s: src }); }
+
+  hostIntruderDown(intr, how, byId) {
+    this.clearedTotal++;
+    const name = TYPES[intr.type].name;
+    let msg;
+    if (how === 'killed') {
+      const who = byId === this.myId ? this.name : this.remotes.get(byId)?.name;
+      msg = who ? `${who} took down ${name}!` : `${name} was taken down!`;
+    } else if (how === 'teddy') msg = 'Grandma happily left with her teddy bear.';
+    else msg = 'Grandma got scared and ran out of the house!';
+    this.hostToast(msg, 'good');
+  }
+
+  hostHandle(from, m) {
+    const w = this.world;
+    switch (m.a) {
+      case 'toggle': {
+        const it = w.inter.get(m.id);
+        if (!it) return;
+        this.bcast({ e: 'iset', id: m.id, v: it.open ? 0 : 1 });
+        break;
+      }
+      case 'pickup': {
+        const it = this.items.get(m.id);
+        if (!it) return;
+        if (it.container && !w.isContainerOpen(it.container)) return;
+        this.bcast({ e: 'idel', id: m.id });
+        this.sendTo(from, { e: 'give', type: it.type, count: it.count });
+        break;
+      }
+      case 'drop': {
+        if (!ITEMS[m.type]) return;
+        const count = clamp(m.count | 0, 1, ITEMS[m.type].stack || 1);
+        const y = w.groundAt(m.x, m.z, 0.15, (m.y || 0) + 0.3);
+        this.hostSpawnItem(m.type, m.x, y + 0.02, m.z, { count });
+        break;
+      }
+      case 'hit': {
+        const i = this.intruders.get(m.id);
+        if (!i || !i.alive) return;
+        i.damage(clamp(+m.dmg || 0, 0, 40), from, +m.x || 0, +m.z || 0);
+        break;
+      }
+      case 'gren': {
+        const id = this.newId('g');
+        this.bcast({ e: 'gren', id, x: m.x, y: m.y, z: m.z, vx: clamp(m.vx, -25, 25), vy: clamp(m.vy, -25, 25), vz: clamp(m.vz, -25, 25), owner: from, fuse: 2.4 });
+        break;
+      }
+      case 'teddy': {
+        const i = this.intruders.get(m.id);
+        if (!i || !i.alive || i.type !== 'grandma' || i.teddy) return;
+        i.giveTeddy();
+        this.sendTo(from, { e: 'took', type: 'teddy' });
+        break;
+      }
+      default: break;
+    }
+  }
+
+  hostWave(dt) {
+    this.phaseT -= dt;
+    if (this.phase === 'intro' && this.phaseT <= 0) this.startWave(1);
+    else if (this.phase === 'active') {
+      let alive = 0;
+      for (const i of this.intruders.values()) if (i.alive) alive++;
+      this.remaining = alive;
+      if (alive === 0) {
+        this.phase = 'cleared';
+        this.phaseT = 14;
+        this.hostToast(`House cleared! Wave ${this.wave} complete`, 'big', 3500, 'clear');
+      }
+    } else if (this.phase === 'cleared' && this.phaseT <= 0) this.startWave(this.wave + 1);
+  }
+
+  startWave(n) {
+    const w = this.world;
+    this.wave = n;
+    this.phase = 'active';
+    this.phaseT = 0;
+    const count = Math.min(2 + Math.floor((n - 1) * 0.75), 6);
+    const types = [];
+    if (n === 1) types.push('grandpa', pick(['grandma', 'hider']));
+    else if (n === 2) types.push('grandpa', 'grandma', 'hider');
+    while (types.length < count) types.push(pick(['grandpa', 'grandpa', 'grandma', 'hider']));
+    // keep it fair
+    let hiders = 0, grandmas = 0;
+    for (let i = 0; i < types.length; i++) {
+      if (types[i] === 'hider' && ++hiders > 1 + Math.floor(n / 4)) types[i] = 'grandpa';
+      if (types[i] === 'grandma' && ++grandmas > 2) types[i] = 'grandpa';
+    }
+    hiders = types.filter((t) => t === 'hider').length;
+    grandmas = types.filter((t) => t === 'grandma').length;
+    const players = this.aiPlayers();
+    const occupied = new Set(players.map((p) => w.roomAt(p.x, p.z)?.id).filter(Boolean));
+    const freeRooms = shuffle(w.rooms.filter((r) => !occupied.has(r.id)));
+    const usedHideRooms = new Set();
+    let ri = 0;
+    for (const type of types) {
+      const id = this.newId('x');
+      let x, z;
+      if (type === 'hider') {
+        const dark = freeRooms.filter((r) => !usedHideRooms.has(r.id) && r.id !== 'hall').sort((a, b) => a.windows - b.windows + (Math.random() - 0.5));
+        const room = dark[0] || pick(w.rooms.filter((r) => r.id !== 'hall'));
+        usedHideRooms.add(room.id);
+        const spots = room.hide.filter((s) => w.nav.isFreeWorld(s.x, s.z));
+        const s = spots.length ? pick(spots) : w.nav.randomPointIn(room.rect, 0.5);
+        x = s.x; z = s.z;
+        const intr = new Intruder(this, id, type, x, z, rand(0, 6.28));
+        intr.hideRoom = room; intr.hideSpot = s; intr.state = 'hide'; intr.crouch = 1;
+        this.intruders.set(id, intr);
+        this.hostSetInter('sw_' + room.id, false);
+        continue;
+      }
+      const room = freeRooms.length ? freeRooms[ri++ % freeRooms.length] : pick(w.rooms);
+      const p = w.nav.randomPointIn(room.rect, 0.5);
+      this.intruders.set(id, new Intruder(this, id, type, p.x, p.z, rand(0, 6.28)));
+    }
+    // items for this wave
+    const inside = (s) => !!s.room;
+    const needG = hiders + 1 - this.countItems('grenade');
+    for (let i = 0; i < needG; i++) this.hostSpawnAtSpot('grenade', inside);
+    const needT = grandmas - this.countItems('teddy');
+    for (let i = 0; i < needT; i++) this.hostSpawnAtSpot('teddy', (s) => !s.container);
+    if (this.countItems('medkit') < 2) this.hostSpawnAtSpot('medkit', (s) => s.container === 'vanity' || s.room === 'bath' || s.room === 'bed1');
+    if (this.countItems('soda') < 3) { this.hostSpawnAtSpot('soda', (s) => s.container === 'fridge'); this.hostSpawnAtSpot('soda', (s) => s.container === 'fridge'); }
+    if (n === 1) {
+      this.hostSpawnAtSpot('pan', (s) => s.room === 'kitchen' && !s.container);
+      this.hostSpawnAtSpot('knife', (s) => s.room === 'kitchen');
+      this.hostSpawnAtSpot('flashlight', (s) => s.room === 'hall' || s.room === 'living');
+      this.hostSpawnAtSpot('grenade', (s) => s.container && s.container.startsWith('cab'));
+    }
+    this.hostToast(`Wave ${n}: ${types.length} intruders are in your house!`, 'big', 3500);
+  }
+
+  hostUpdate(dt) {
+    // requests
+    const q = this.hostQueue;
+    this.hostQueue = [];
+    for (const [from, m] of q) this.hostHandle(from, m);
+    this.hostWave(dt);
+    for (const [id, i] of this.intruders) {
+      i.hostUpdate(dt);
+      if (i.removed) { i.dispose(); this.intruders.delete(id); }
+    }
+    for (const f of this.world.furniture) this.stepFurniture(f, dt);
+    // snapshots
+    if (this.online) {
+      this.snapT -= dt;
+      this.fullFurnT -= dt;
+      if (this.snapT <= 0) {
+        this.snapT = SNAP_RATE;
+        const allF = this.fullFurnT <= 0;
+        if (allF) this.fullFurnT = 2;
+        const F = [];
+        this.world.furniture.forEach((f, idx) => { if (allF || f.dirty) { F.push(this.furnSnap(f, idx)); f.dirty = false; } });
+        const I = [...this.intruders.values()].map((i) => i.snap());
+        this.net.relay('all', { e: 'snap', wv: this.wave, ph: this.phase, pt: +this.phaseT.toFixed(1), cl: this.clearedTotal, I, F });
+      }
+    }
+  }
+
+  stepFurniture(f, dt) {
+    const w = this.world;
+    if (f.state === 'carried') {
+      const c = this.intruders.get(f.carrier);
+      if (!c || !c.alive) { f.state = 'flying'; f.carrier = null; f.vx = f.vy = f.vz = 0; f.hit = true; return; }
+      f.x = c.x + Math.sin(c.rot) * 0.05; f.z = c.z + Math.cos(c.rot) * 0.05; f.y = c.y + 2.02;
+      f.ry = c.rot; f.rx = 0; f.rz = 0;
+      f.dirty = true;
+      return;
+    }
+    if (f.state !== 'flying') return;
+    f.dirty = true;
+    const steps = 3, h = dt / steps;
+    for (let s = 0; s < steps; s++) {
+      f.vy -= 9.8 * h;
+      const p = { x: f.x + f.vx * h, z: f.z + f.vz * h };
+      // walls
+      for (const r of w.rects) {
+        if (!r.active || r.h <= f.y + 0.1) continue;
+        const push = circleRect(p.x, p.z, f.rad, r);
+        if (push) {
+          p.x += push[0]; p.z += push[1];
+          const len = Math.hypot(push[0], push[1]) || 1;
+          const nx = push[0] / len, nz = push[1] / len;
+          const vn = f.vx * nx + f.vz * nz;
+          if (vn < 0) {
+            const spd = Math.hypot(f.vx, f.vz);
+            f.vx -= 1.3 * vn * nx; f.vz -= 1.3 * vn * nz;
+            f.vx *= 0.55; f.vz *= 0.55;
+            if (spd > 4) this.hostFx('crash', f.x, f.z);
+          }
+        }
+      }
+      f.x = p.x; f.z = p.z;
+      f.y += f.vy * h;
+      if (w.isInside(f.x, f.z) && f.y + f.h > HOUSE.wallH - 0.05) { f.y = HOUSE.wallH - 0.05 - f.h; f.vy = -Math.abs(f.vy) * 0.3; }
+      const ground = w.groundAt(f.x, f.z, f.rad, f.y + 0.05);
+      if (f.y <= ground) {
+        f.y = ground;
+        if (f.vy < -3) { f.vy = -f.vy * 0.22; this.hostFx('crash', f.x, f.z); } else f.vy = 0;
+        f.vx *= 0.8; f.vz *= 0.8;
+      }
+      // hit players
+      const spd = Math.hypot(f.vx, f.vy, f.vz);
+      if (!f.hit && spd > 3.5) {
+        for (const pl of this.aiPlayers()) {
+          const d = Math.hypot(pl.x - f.x, pl.z - f.z);
+          if (d < f.rad + 0.34 && f.y < pl.y + 1.8 && f.y + f.h > pl.y + 0.1) {
+            const dmg = clamp(f.mass * spd * 0.33, 6, 55);
+            this.hostDamagePlayer(pl.id, dmg, f.x, f.z, 'furniture');
+            this.hostFx('crash', f.x, f.z);
+            f.hit = true;
+            f.vx *= -0.25; f.vz *= -0.25;
+            break;
+          }
+        }
+      }
+    }
+    const ground = w.groundAt(f.x, f.z, f.rad, f.y + 0.05);
+    const airborne = f.y > ground + 0.03;
+    if (airborne) { f.ry += f.spin * dt; f.rx += f.spin * dt * 0.4; }
+    else {
+      f.rx = damp(f.rx, 0, 8, dt); f.rz = damp(f.rz, 0, 8, dt);
+      if (Math.hypot(f.vx, f.vz) < 0.5 && Math.abs(f.vy) < 0.5) {
+        f.state = 'rest'; f.vx = f.vy = f.vz = 0; f.rx = 0; f.rz = 0; f.hit = false;
+      }
+    }
+    f.tx = f.x; f.ty = f.y; f.tz = f.z;
+  }
+
+  // =====================================================================
+  // items (local representation)
+  addItemLocal(it) {
+    if (!it || this.items.has(it.id) || !ITEMS[it.type]) return;
+    const mesh = makeGroundItem(it.type);
+    mesh.position.set(it.x, it.y, it.z);
+    mesh.rotation.y = it.ry || 0;
+    this.scene.add(mesh);
+    this.items.set(it.id, { ...it, mesh });
+  }
+  removeItemLocal(id) {
+    const it = this.items.get(id);
+    if (!it) return;
+    this.scene.remove(it.mesh);
+    this.items.delete(id);
+    if (this.hud.promptTarget && this.hud.promptTarget.item === it) this.hud.hidePrompt();
+  }
+
+  // =====================================================================
+  // inventory
+  addToInventory(type, count) {
+    const inv = this.me.inv;
+    const max = ITEMS[type]?.stack || 1;
+    let left = count;
+    for (let i = 0; i < INV_SIZE && left > 0; i++) {
+      const s = inv[i];
+      if (s && s.type === type && s.count < max) {
+        const add = Math.min(max - s.count, left);
+        s.count += add; left -= add;
+      }
+    }
+    const order = [...Array(INV_SIZE).keys()];
+    for (const i of order) {
+      if (left <= 0) break;
+      if (!inv[i]) {
+        const add = Math.min(max, left);
+        inv[i] = { type, count: add }; left -= add;
+        if (i < HOTBAR && this.me.sel < 0) this.me.sel = i;
+      }
+    }
+    this.renderInv();
+    return left;
+  }
+  canAdd(type) {
+    const max = ITEMS[type]?.stack || 1;
+    return this.me.inv.some((s) => !s || (s.type === type && s.count < max));
+  }
+  removeFromInventory(type, n) {
+    const inv = this.me.inv;
+    const order = this.me.sel >= 0 ? [this.me.sel, ...inv.keys()] : [...inv.keys()];
+    for (const i of order) {
+      if (n <= 0) break;
+      const s = inv[i];
+      if (s && s.type === type) {
+        const take = Math.min(n, s.count);
+        s.count -= take; n -= take;
+        if (s.count <= 0) inv[i] = null;
+      }
+    }
+    this.renderInv();
+  }
+  consumeSlot(i) {
+    const s = this.me.inv[i];
+    if (!s) return;
+    s.count--;
+    if (s.count <= 0) this.me.inv[i] = null;
+    this.renderInv();
+  }
+  hasItem(type) { return this.me.inv.some((s) => s && s.type === type); }
+  selectSlot(i) {
+    if (!this.running) return;
+    this.me.sel = this.me.sel === i ? -1 : i;
+    if (this.heldType() !== 'flashlight') this.me.flashlight = false;
+    sfx.click();
+    this.renderInv();
+  }
+  heldType() { const s = this.me.sel >= 0 ? this.me.inv[this.me.sel] : null; return s ? s.type : null; }
+  swapSlots(a, b) {
+    const inv = this.me.inv;
+    const A = inv[a], B = inv[b];
+    if (A && B && A.type === B.type) {
+      const max = ITEMS[A.type].stack || 1;
+      const mv = Math.min(max - B.count, A.count);
+      B.count += mv; A.count -= mv;
+      if (A.count <= 0) inv[a] = null;
+    } else {
+      inv[a] = B; inv[b] = A;
+    }
+    if (this.heldType() !== 'flashlight') this.me.flashlight = false;
+    this.renderInv();
+  }
+  dropSlot(i) {
+    const s = this.me.inv[i];
+    if (!s) return;
+    this.me.inv[i] = null;
+    if (this.heldType() !== 'flashlight') this.me.flashlight = false;
+    this.renderInv();
+    this.requestDrop(s.type, s.count);
+  }
+  requestDrop(type, count) {
+    const me = this.me;
+    const fx = Math.sin(me.bodyYaw), fz = Math.cos(me.bodyYaw);
+    const p = { x: me.pos.x + fx * 0.7, z: me.pos.z + fz * 0.7 };
+    // don't drop inside a wall
+    if (this.world.losBlocked(me.pos.x, me.pos.z, p.x, p.z, 0.4)) { p.x = me.pos.x; p.z = me.pos.z; }
+    this.toHost({ a: 'drop', type, count, x: +p.x.toFixed(2), y: +me.pos.y.toFixed(2), z: +p.z.toFixed(2) });
+  }
+  useFromInventory(i) {
+    const s = this.me.inv[i];
+    if (!s || ITEMS[s.type].kind !== 'heal') return;
+    if (this.me.hp >= 100) { this.hud.toast('Your health is already full'); return; }
+    this.heal(ITEMS[s.type].heal);
+    this.consumeSlot(i);
+  }
+  renderInv() { this.hud.renderHotbar(this.me.inv, this.me.sel); }
+  heal(n) {
+    this.me.hp = Math.min(100, this.me.hp + n);
+    sfx.heal();
+    this.hud.toast(`+${n} health`, 'good', 1400);
+  }
+
+  // =====================================================================
+  // local player
+  applyDamage(e) {
+    const me = this.me;
+    if (me.dead) return;
+    me.hp -= e.a;
+    this.hud.hurtFlash(e.a);
+    flashRig(me.rig);
+    sfx.hurt();
+    this.shake = Math.min(1, this.shake + e.a / 40);
+    if (this.settings.vibrate && navigator.vibrate) { try { navigator.vibrate(Math.min(200, 40 + e.a * 3)); } catch { /* */ } }
+    const d = Math.hypot(me.pos.x - e.x, me.pos.z - e.z) || 1;
+    me.vx += ((me.pos.x - e.x) / d) * 5; me.vz += ((me.pos.z - e.z) / d) * 5;
+    if (me.hp <= 0) {
+      me.hp = 0;
+      me.dead = true;
+      me.deadT = 6;
+      me.flashlight = false;
+      sfx.death();
+      const by = e.s === 'furniture' ? 'flying furniture' : e.s === 'hider' ? 'the Hider' : e.s === 'grandpa' ? 'Grandpa' : e.s === 'grenade' ? 'your own grenade' : 'an intruder';
+      this.hud.showDead(true, `Taken out by ${by}. Respawning...`);
+      this.hud.closeInventory();
+    }
+  }
+
+  act(name) {
+    startAction(this.me.rig, name);
+    if (this.online) this.net.relay('all', { e: 'act', n: name });
+  }
+
+  tryAttack() {
+    const me = this.me;
+    if (me.cd > 0 || me.dead || me.pending) return;
+    const type = this.heldType();
+    const def = type ? ITEMS[type] : FIST;
+    me.bodyYaw = me.yaw;
+    switch (def.kind) {
+      case 'melee':
+        this.act(type ? 'swing' : 'punch');
+        me.cd = def.cd;
+        me.pending = { t: type ? 0.2 : 0.13, kind: 'melee', def };
+        sfx.swing();
+        break;
+      case 'throw':
+        this.act('grenade');
+        me.cd = 1.0;
+        me.pending = { t: 0.3, kind: 'grenade' };
+        sfx.pin();
+        break;
+      case 'heal':
+        if (me.hp >= 100) { this.hud.toast('Your health is already full', '', 1500); me.cd = 0.6; return; }
+        this.act('use');
+        me.cd = 1.0;
+        me.pending = { t: 0.65, kind: 'heal', slot: me.sel, type };
+        break;
+      case 'light':
+        me.flashlight = !me.flashlight;
+        me.cd = 0.25;
+        sfx.sw();
+        break;
+      case 'gift':
+        this.hud.toast('Walk up to Grandma to give her the Teddy Bear', '', 2000);
+        me.cd = 1;
+        break;
+      default: break;
+    }
+  }
+
+  resolvePending() {
+    const me = this.me;
+    const p = me.pending;
+    me.pending = null;
+    if (me.dead) return;
+    if (p.kind === 'melee') {
+      const def = p.def;
+      let best = null, bd = 99;
+      const fx = Math.sin(me.bodyYaw), fz = Math.cos(me.bodyYaw);
+      for (const i of this.intruders.values()) {
+        if (!i.alive) continue;
+        const dx = i.x - me.pos.x, dz = i.z - me.pos.z;
+        const d = Math.hypot(dx, dz);
+        if (d > def.range + 0.3) continue;
+        if (Math.abs(i.y - me.pos.y) > 1.3) continue;
+        const dot = d > 0.01 ? (dx * fx + dz * fz) / d : 1;
+        if (dot < 0.42 && d > 0.8) continue;
+        if (this.world.losBlocked(me.pos.x, me.pos.z, i.x, i.z, 0.9)) continue;
+        if (d < bd) { bd = d; best = i; }
+      }
+      if (best) {
+        this.toHost({ a: 'hit', id: best.id, dmg: def.dmg, x: +me.pos.x.toFixed(2), z: +me.pos.z.toFixed(2) });
+        if (!this.isHost) { flashRig(best.rig); sfx.hit(0); }
+        this.shake = Math.max(this.shake, 0.15);
+        if (this.settings.vibrate && navigator.vibrate) { try { navigator.vibrate(25); } catch { /* */ } }
+      }
+    } else if (p.kind === 'grenade') {
+      const slot = me.sel;
+      const s = me.inv[slot];
+      if (!s || s.type !== 'grenade') return;
+      this.consumeSlot(slot);
+      const dir = this.camDir(_v);
+      const ox = me.pos.x + Math.sin(me.bodyYaw) * 0.35, oz = me.pos.z + Math.cos(me.bodyYaw) * 0.35, oy = me.pos.y + 1.55;
+      const sp = 11;
+      this.toHost({ a: 'gren', x: +ox.toFixed(2), y: +oy.toFixed(2), z: +oz.toFixed(2), vx: +(dir.x * sp + me.vx * 0.5).toFixed(2), vy: +(dir.y * sp + 3.2).toFixed(2), vz: +(dir.z * sp + me.vz * 0.5).toFixed(2) });
+    } else if (p.kind === 'heal') {
+      const s = me.inv[p.slot];
+      if (!s || s.type !== p.type) return;
+      this.heal(ITEMS[p.type].heal);
+      this.consumeSlot(p.slot);
+    }
+  }
+
+  camDir(out) {
+    const me = this.me;
+    const cp = Math.cos(me.pitch);
+    return out.set(Math.sin(me.yaw) * cp, -Math.sin(me.pitch), Math.cos(me.yaw) * cp);
+  }
+
+  updateMe(dt, inp) {
+    const me = this.me, w = this.world, s = this.settings;
+    // look
+    const sens = s.sens || 1;
+    me.yaw -= inp.lookX * 0.0058 * sens;
+    me.pitch += inp.lookY * 0.0048 * sens * (s.invert ? -1 : 1);
+    me.pitch = clamp(me.pitch, -1.15, 1.3);
+    if (inp.zoom) {
+      me.camDist = clamp(me.camDist + inp.zoom, 0, 7);
+      if (me.camDist < 0.75) me.camDist = inp.zoom < 0 ? 0 : 0.75;
+    }
+    me.cd -= dt;
+    me.interactCd -= dt;
+    if (me.pending) { me.pending.t -= dt; if (me.pending.t <= 0) this.resolvePending(); }
+
+    if (me.dead) {
+      me.deadT -= dt;
+      this.hud.showDead(true);
+      if (me.deadT <= 0) {
+        me.dead = false;
+        me.hp = 100;
+        me.pos.set(PLAYER_SPAWN.x + rand(-1.5, 1.5), 0, PLAYER_SPAWN.z);
+        me.vx = me.vz = me.vy = 0;
+        me.yaw = me.bodyYaw = PLAYER_SPAWN.yaw;
+        this.hud.showDead(false);
+        this.hud.toast('Back on your feet. Get them out!', '', 2000);
+      }
+      me.speed = 0;
+      return;
+    }
+
+    // movement
+    const fx = Math.sin(me.yaw), fz = Math.cos(me.yaw);
+    const rx = -fz, rz = fx;
+    const mx = inp.mx, my = inp.my;
+    const mag = Math.min(1, Math.hypot(mx, my));
+    let dx = fx * -my + rx * mx, dz = fz * -my + rz * mx;
+    const dl = Math.hypot(dx, dz);
+    if (dl > 1e-4) { dx /= dl; dz /= dl; }
+    const speed = 4.8 * mag;
+    me.vx = damp(me.vx, dx * speed, me.grounded ? 12 : 3, dt);
+    me.vz = damp(me.vz, dz * speed, me.grounded ? 12 : 3, dt);
+    const prev = { x: me.pos.x, z: me.pos.z };
+    const p = { x: me.pos.x, z: me.pos.z };
+    w.moveCircle(p, 0.3, me.pos.y, me.vx * dt, me.vz * dt);
+    // furniture + intruders push
+    for (const f of w.furniture) {
+      if (f.state === 'flying') continue;
+      if (f.state === 'rest' && me.pos.y >= f.y + f.h - 0.05) continue;
+      if (f.state === 'carried') continue;
+      const ox = p.x - f.x, oz = p.z - f.z, d = Math.hypot(ox, oz), min = f.rad + 0.28;
+      if (d < min && d > 1e-4) { p.x += (ox / d) * (min - d); p.z += (oz / d) * (min - d); }
+    }
+    for (const i of this.intruders.values()) {
+      if (!i.alive) continue;
+      const ox = p.x - i.x, oz = p.z - i.z, d = Math.hypot(ox, oz), min = 0.58;
+      if (d < min && d > 1e-4) { p.x += (ox / d) * (min - d) * 0.7; p.z += (oz / d) * (min - d) * 0.7; }
+    }
+    w.resolveCircle(p, 0.3, me.pos.y);
+    me.pos.x = p.x; me.pos.z = p.z;
+    // vertical
+    let ground = w.groundAt(me.pos.x, me.pos.z, 0.3, me.pos.y);
+    for (const f of w.furniture) {
+      if (f.state !== 'rest') continue;
+      if (Math.hypot(me.pos.x - f.x, me.pos.z - f.z) < f.rad && me.pos.y >= f.y + f.h - 0.36) ground = Math.max(ground, f.y + f.h);
+    }
+    if (inp.jump && me.grounded) { me.vy = 6.4; me.grounded = false; sfx.jump(); }
+    me.vy -= GRAV * dt;
+    me.pos.y += me.vy * dt;
+    if (me.pos.y <= ground) {
+      me.pos.y = ground;
+      if (me.vy < 0) me.vy = 0;
+      me.grounded = true;
+    } else if (me.pos.y > ground + 0.05) me.grounded = false;
+    me.speed = Math.hypot(me.pos.x - prev.x, me.pos.z - prev.z) / Math.max(dt, 1e-4);
+    // facing
+    const fp = me.camDist < 0.75;
+    if (fp || me.rig.anim.action) me.bodyYaw = angDamp(me.bodyYaw, me.yaw, fp ? 30 : 18, dt);
+    else if (mag > 0.1) me.bodyYaw = angDamp(me.bodyYaw, Math.atan2(dx, dz), 12, dt);
+    // footsteps
+    if (me.grounded && me.speed > 1) {
+      me.stepT -= dt * me.speed;
+      if (me.stepT <= 0) { me.stepT = 1.6; sfx.step(); }
+    }
+    // attack
+    if ((inp.attackPressed || inp.attack) && !this.hud.inventoryOpen) this.tryAttack();
+  }
+
+  // =====================================================================
+  // interaction prompt
+  findInteraction() {
+    const me = this.me, w = this.world;
+    if (me.dead || this.hud.inventoryOpen) return null;
+    const cands = [];
+    const dir = this.camDir(_v2);
+    const score = (x, y, z, d) => {
+      const dx = x - me.pos.x, dz = z - me.pos.z;
+      const l = Math.hypot(dx, dz) || 1;
+      const dot = (dx * dir.x + dz * dir.z) / l;
+      return d - dot * 0.6;
+    };
+    for (const it of this.items.values()) {
+      if (it.container && !w.isContainerOpen(it.container)) continue;
+      const d = Math.hypot(it.x - me.pos.x, it.z - me.pos.z);
+      if (d > 1.9 || Math.abs(it.y - me.pos.y) > 1.7) continue;
+      if (w.losBlocked(me.pos.x, me.pos.z, it.x, it.z, 0.95)) continue;
+      const def = ITEMS[it.type];
+      cands.push({ s: score(it.x, it.y, it.z, d), t: { item: it, name: def.name + (it.count > 1 ? ` x${it.count}` : ''), action: 'Pick up', size: def.size, pos: [it.x, it.y + (it.mesh.userData.height || 0.1) * 0.5 + 0.12, it.z] } });
+    }
+    for (const it of w.inter.values()) {
+      const d = Math.hypot(it.pos.x - me.pos.x, it.pos.z - me.pos.z);
+      const range = it.kind === 'door' ? 1.7 : 1.45;
+      if (d > range || Math.abs(it.pos.y - (me.pos.y + 1)) > 1.6) continue;
+      if (it.kind !== 'door' && w.losBlocked(me.pos.x, me.pos.z, it.pos.x, it.pos.z, 0.95)) continue;
+      cands.push({ s: score(it.pos.x, it.pos.y, it.pos.z, d) + (it.kind === 'door' ? 0.25 : 0), t: { inter: it, name: it.name, action: w.interLabel(it), size: it.size, pos: [it.pos.x, it.pos.y, it.pos.z] } });
+    }
+    if (this.hasItem('teddy')) {
+      for (const i of this.intruders.values()) {
+        if (i.type !== 'grandma' || !i.alive || i.teddy) continue;
+        const d = Math.hypot(i.x - me.pos.x, i.z - me.pos.z);
+        if (d > 2.2) continue;
+        cands.push({ s: d - 1, t: { grandma: i, name: 'Grandma', action: 'Give Teddy Bear', size: 'm', pos: [i.x, i.y + 1.25, i.z] } });
+      }
+    }
+    if (!cands.length) return null;
+    cands.sort((a, b) => a.s - b.s);
+    return cands[0].t;
+  }
+
+  interact(t) {
+    const me = this.me;
+    if (me.dead || me.interactCd > 0) return;
+    me.interactCd = 0.25;
+    if (t.item) {
+      if (!this.items.has(t.item.id)) return;
+      if (!this.canAdd(t.item.type)) { this.hud.toast('Your inventory is full!', 'bad'); sfx.error(); return; }
+      this.toHost({ a: 'pickup', id: t.item.id });
+      this.hud.hidePrompt();
+    } else if (t.inter) {
+      this.toHost({ a: 'toggle', id: t.inter.id });
+    } else if (t.grandma) {
+      if (!this.hasItem('teddy')) return;
+      this.act('give');
+      this.toHost({ a: 'teddy', id: t.grandma.id });
+    }
+  }
+
+  // =====================================================================
+  // grenades + explosions
+  spawnGrenade(e) {
+    if (this.grenades.has(e.id)) return;
+    const mesh = makeItemMesh('grenade');
+    this.scene.add(mesh);
+    const g = { id: e.id, x: e.x, y: e.y, z: e.z, vx: e.vx, vy: e.vy, vz: e.vz, fuse: e.fuse || 2.4, mesh, rot: 0, owner: e.owner };
+    mesh.position.set(g.x, g.y, g.z);
+    this.grenades.set(e.id, g);
+  }
+  stepGrenade(g, dt) {
+    const w = this.world;
+    g.fuse -= dt;
+    const steps = 3, h = dt / steps;
+    for (let s = 0; s < steps; s++) {
+      g.vy -= 14 * h;
+      const p = { x: g.x + g.vx * h, z: g.z + g.vz * h };
+      for (const r of w.rects) {
+        if (!r.active || r.h <= g.y) continue;
+        const push = circleRect(p.x, p.z, 0.07, r);
+        if (push) {
+          p.x += push[0]; p.z += push[1];
+          const len = Math.hypot(push[0], push[1]) || 1;
+          const nx = push[0] / len, nz = push[1] / len;
+          const vn = g.vx * nx + g.vz * nz;
+          if (vn < 0) { g.vx -= 1.45 * vn * nx; g.vz -= 1.45 * vn * nz; if (Math.abs(vn) > 2) sfx.bounce(); }
+        }
+      }
+      g.x = p.x; g.z = p.z;
+      g.y += g.vy * h;
+      if (w.isInside(g.x, g.z) && g.y > HOUSE.wallH - 0.1) { g.y = HOUSE.wallH - 0.1; g.vy = -Math.abs(g.vy) * 0.4; }
+      const ground = w.groundAt(g.x, g.z, 0.07, g.y + 0.05);
+      if (g.y <= ground) {
+        g.y = ground;
+        if (g.vy < -1.5) { g.vy = -g.vy * 0.35; sfx.bounce(); } else g.vy = 0;
+        g.vx *= 0.82; g.vz *= 0.82;
+      }
+    }
+    const sp = Math.hypot(g.vx, g.vz);
+    g.rot += sp * dt * 3;
+    g.mesh.position.set(g.x, g.y, g.z);
+    g.mesh.rotation.set(g.rot, g.rot * 0.3, 0);
+    if (this.isHost && g.fuse <= 0) {
+      this.bcast({ e: 'boom', id: g.id, x: +g.x.toFixed(2), y: +g.y.toFixed(2), z: +g.z.toFixed(2), owner: g.owner });
+    } else if (!this.isHost && g.fuse < -2) {
+      this.scene.remove(g.mesh);
+      this.grenades.delete(g.id);
+    }
+  }
+  onBoom(e) {
+    const g = this.grenades.get(e.id);
+    if (g) { this.scene.remove(g.mesh); this.grenades.delete(e.id); }
+    const w = this.world;
+    const R = 5.2;
+    this.spawnExplosionFx(e.x, e.y, e.z);
+    const me = this.me;
+    const d = Math.hypot(me.pos.x - e.x, me.pos.z - e.z, (me.pos.y + 0.9) - e.y);
+    sfx.explode(d);
+    this.shake = Math.min(1.2, this.shake + Math.max(0, 1.2 - d / 12));
+    if (this.settings.vibrate && navigator.vibrate && d < 15) { try { navigator.vibrate(200); } catch { /* */ } }
+    if (!me.dead && d < R && !w.losBlocked(e.x, e.z, me.pos.x, me.pos.z, 1.0)) {
+      this.applyDamage({ a: Math.round(60 * (1 - d / R)), x: e.x, z: e.z, s: 'grenade' });
+    }
+    if (this.isHost) {
+      for (const i of this.intruders.values()) {
+        if (!i.alive) continue;
+        const di = Math.hypot(i.x - e.x, i.z - e.z, (i.y + 0.9) - e.y);
+        if (di > R || w.losBlocked(e.x, e.z, i.x, i.z, 1.0)) continue;
+        const dmg = 175 * Math.pow(1 - di / R, 0.7);
+        i.damage(dmg, e.owner, e.x, e.z);
+      }
+      for (const f of w.furniture) {
+        if (f.state === 'carried') continue;
+        const df = Math.hypot(f.x - e.x, f.z - e.z);
+        if (df > R * 0.8 || w.losBlocked(e.x, e.z, f.x, f.z, 1.0)) continue;
+        const k = (1 - df / (R * 0.8)) * 9 / Math.sqrt(f.mass);
+        f.state = 'flying'; f.hit = true;
+        f.vx += ((f.x - e.x) / (df || 1)) * k * 2; f.vz += ((f.z - e.z) / (df || 1)) * k * 2; f.vy += k * 1.4;
+        f.spin = rand(-8, 8);
+      }
+    }
+  }
+  spawnExplosionFx(x, y, z) {
+    this.world.explosionFlash(x, y, z);
+    const ball = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), new THREE.MeshBasicMaterial({ color: '#ffb347', transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending, depthWrite: false }));
+    ball.position.set(x, y + 0.4, z);
+    this.scene.add(ball);
+    this.fx.push({ obj: ball, t: 0, dur: 0.45, kind: 'ball' });
+    const tex = getSmokeTex();
+    for (let i = 0; i < 12; i++) {
+      const m = new THREE.SpriteMaterial({ map: tex, color: i < 4 ? '#ff9a40' : '#5a5550', transparent: true, opacity: 0.8, depthWrite: false });
+      const s = new THREE.Sprite(m);
+      s.position.set(x + rand(-0.4, 0.4), y + rand(0.2, 0.8), z + rand(-0.4, 0.4));
+      s.scale.setScalar(rand(0.8, 1.4));
+      this.scene.add(s);
+      this.fx.push({ obj: s, t: 0, dur: rand(1.2, 2.2), kind: 'smoke', vx: rand(-1.5, 1.5), vy: rand(0.8, 2), vz: rand(-1.5, 1.5), fire: i < 4 });
+    }
+    const scorch = new THREE.Mesh(new THREE.CircleGeometry(1.1, 20), new THREE.MeshBasicMaterial({ color: '#000000', transparent: true, opacity: 0.55, depthWrite: false }));
+    scorch.rotation.x = -Math.PI / 2;
+    scorch.position.set(x, this.world.groundAt(x, z, 0.1, y + 0.1) + 0.035, z);
+    this.scene.add(scorch);
+    this.fx.push({ obj: scorch, t: 0, dur: 12, kind: 'scorch' });
+  }
+  updateFx(dt) {
+    for (let i = this.fx.length - 1; i >= 0; i--) {
+      const f = this.fx[i];
+      f.t += dt;
+      const k = f.t / f.dur;
+      if (k >= 1) {
+        this.scene.remove(f.obj);
+        f.obj.geometry?.dispose?.();
+        f.obj.material?.dispose?.();
+        this.fx.splice(i, 1);
+        continue;
+      }
+      if (f.kind === 'ball') { f.obj.scale.setScalar(0.3 + k * 3.2); f.obj.material.opacity = 0.95 * (1 - k); }
+      else if (f.kind === 'smoke') {
+        f.obj.position.x += f.vx * dt; f.obj.position.y += f.vy * dt; f.obj.position.z += f.vz * dt;
+        f.vx *= 0.96; f.vz *= 0.96;
+        f.obj.scale.setScalar(f.obj.scale.x + dt * (f.fire ? 1.5 : 1.0));
+        f.obj.material.opacity = (f.fire ? 0.9 : 0.7) * (1 - k);
+      } else if (f.kind === 'scorch') f.obj.material.opacity = 0.55 * Math.min(1, (1 - k) * 3);
+    }
+  }
+
+  // =====================================================================
+  // main update
+  update(dt) {
+    if (!this.running) return;
+    this.time += dt;
+    const inp = this.hud.consumeInput();
+    this.updateMe(dt, inp);
+    if (this.isHost) this.hostUpdate(dt);
+    else {
+      for (const i of this.intruders.values()) i.clientUpdate(dt);
+      for (const f of this.world.furniture) {
+        f.x = damp(f.x, f.tx, 14, dt); f.y = damp(f.y, f.ty, 14, dt); f.z = damp(f.z, f.tz, 14, dt);
+        if (f.state === 'carried') {
+          const c = this.intruders.get(f.carrier);
+          if (c) { f.x = c.x; f.z = c.z; f.y = c.y + 2.02; f.ry = c.rot; }
+        }
+      }
+      if (!this.gotFull) this.hud.setWave('Joining...', 'Syncing with host');
+    }
+    for (const g of [...this.grenades.values()]) this.stepGrenade(g, dt);
+    // remote players interpolate
+    for (const r of this.remotes.values()) {
+      const px = r.x, pz = r.z;
+      r.x = damp(r.x, r.tx, 14, dt); r.y = damp(r.y, r.ty, 14, dt); r.z = damp(r.z, r.tz, 14, dt);
+      r.vx = (r.x - px) / Math.max(dt, 1e-4); r.vz = (r.z - pz) / Math.max(dt, 1e-4);
+      r.yaw = angDamp(r.yaw, r.tyaw, 14, dt);
+      const stale = this.time - r.lastT > 8;
+      r.rig.root.visible = r.init && !stale;
+      r.rig.root.position.set(r.x, r.y, r.z);
+      r.rig.root.rotation.y = r.yaw;
+      const a = r.rig.anim;
+      a.speed = r.speed || 0; a.dead = r.dead ? 1 : 0;
+      a.hold = !!r.heldWanted;
+      setHeld(r.rig, r.heldWanted, makeItemMesh);
+      animateRig(r.rig, dt);
+    }
+    // send my state
+    if (this.online) {
+      this.stateT -= dt;
+      if (this.stateT <= 0) {
+        this.stateT = STATE_RATE;
+        const me = this.me;
+        this.net.relay('all', { e: 'p', x: +me.pos.x.toFixed(2), y: +me.pos.y.toFixed(2), z: +me.pos.z.toFixed(2), yaw: +me.bodyYaw.toFixed(2), sp: +me.speed.toFixed(1), hp: Math.round(me.hp), d: me.dead ? 1 : 0, h: this.heldType() || '', fl: me.flashlight ? 1 : 0 });
+      }
+    }
+    // furniture + item visuals
+    for (const f of this.world.furniture) {
+      f.mesh.position.set(f.x, f.y, f.z);
+      f.mesh.rotation.set(f.rx, f.ry, f.rz);
+    }
+    for (const it of this.items.values()) it.mesh.visible = !it.container || this.world.isContainerOpen(it.container);
+    for (const i of this.intruders.values()) i.renderUpdate(dt);
+    this.renderMe(dt);
+    this.updateFx(dt);
+    this.updateCamera(dt);
+    // indoors the sky light is blocked by the roof: dim ambient so rooms with the lights off are dark
+    const cp = this.camera.position;
+    const inside = this.world.isInside(cp.x, cp.z) && cp.y < HOUSE.wallH;
+    this.world.hemi.intensity = damp(this.world.hemi.intensity, inside ? 0.26 : 0.55, 4, dt);
+    this.updateHUD(dt);
+  }
+
+  renderMe(dt) {
+    const me = this.me, rig = me.rig;
+    rig.root.position.copy(me.pos);
+    rig.root.rotation.y = me.bodyYaw;
+    const a = rig.anim;
+    a.speed = me.speed;
+    a.airborne = !me.grounded && me.vy > -8 && !me.dead && me.pos.y > 0.25;
+    a.dead = me.dead ? 1 : 0;
+    a.pitch = me.pitch;
+    const held = this.heldType();
+    a.hold = !!held;
+    setHeld(rig, held, makeItemMesh);
+    setFirstPerson(rig, !!this.fpView && !me.dead);
+    animateRig(rig, dt);
+    // flashlight
+    const spot = this.world.spot;
+    if (me.flashlight && held === 'flashlight' && !me.dead) {
+      spot.intensity = 45;
+      spot.position.copy(this.camera.position);
+      if (me.camDist >= 0.75) { rig.handR.getWorldPosition(spot.position); }
+      const d = this.camDir(_v);
+      spot.target.position.set(spot.position.x + d.x * 10, spot.position.y + d.y * 10, spot.position.z + d.z * 10);
+    } else spot.intensity = 0;
+  }
+
+  updateCamera(dt) {
+    const me = this.me, cam = this.camera, w = this.world;
+    const dir = this.camDir(_v);
+    let fp = me.camDist < 0.75 && !me.dead;
+    const sh = this.shake;
+    this.shake = Math.max(0, this.shake - dt * 2.2);
+    const jx = (Math.random() - 0.5) * sh * 0.12, jy = (Math.random() - 0.5) * sh * 0.12;
+    // third person camera squeezed against a wall: fall back to the first person view
+    if (!fp && !me.dead && me.camCur < 0.6) {
+      const tx0 = me.pos.x - dir.x * me.camDist, tz0 = me.pos.z - dir.z * me.camDist;
+      const c0 = w.cameraClip(me.pos.x, me.pos.y + 1.55, me.pos.z, tx0, me.pos.y + 1.55 - dir.y * me.camDist, tz0);
+      if (me.camDist * c0.t < 0.6) { fp = true; me.camCur = me.camDist * c0.t; }
+    }
+    this.fpView = fp;
+    if (fp) {
+      const crouch = 0;
+      cam.position.set(me.pos.x + Math.sin(me.bodyYaw) * 0.1, me.pos.y + 1.64 - crouch, me.pos.z + Math.cos(me.bodyYaw) * 0.1);
+      cam.position.x += jx; cam.position.y += jy;
+      cam.lookAt(cam.position.x + dir.x, cam.position.y + dir.y, cam.position.z + dir.z);
+      if (me.camDist < 0.75) me.camCur = 0;
+      return;
+    }
+    const pivotY = me.pos.y + (me.dead ? 0.6 : 1.6);
+    // over-the-shoulder offset so the character doesn't block the middle of the screen
+    const rxv = -Math.cos(me.yaw), rzv = Math.sin(me.yaw);
+    let off = me.dead ? 0 : Math.min(0.5, me.camDist * 0.15);
+    if (off > 0) off *= w.cameraClip(me.pos.x, pivotY, me.pos.z, me.pos.x + rxv * off, pivotY, me.pos.z + rzv * off).t;
+    const px = me.pos.x + rxv * off, pz = me.pos.z + rzv * off;
+    const want = me.dead ? 4.5 : me.camDist;
+    const tx = px - dir.x * want, ty = pivotY - dir.y * want, tz = pz - dir.z * want;
+    const clip = w.cameraClip(px, pivotY, pz, tx, ty, tz);
+    let dist = want * clip.t;
+    // smooth: snap in, ease out
+    me.camCur = dist < me.camCur ? dist : damp(me.camCur, dist, 6, dt);
+    const d = me.camCur;
+    let cx = px - dir.x * d, cy = pivotY - dir.y * d, cz = pz - dir.z * d;
+    if (clip.maxY !== Infinity) cy = Math.min(cy, clip.maxY);
+    cy = Math.max(cy, (w.isInside(cx, cz) ? 0.25 : 0.3));
+    if (w.isInside(px, pz) || w.isInside(cx, cz)) cy = Math.min(cy, HOUSE.wallH - 0.2);
+    cam.position.set(cx + jx, cy + jy, cz);
+    cam.lookAt(cx + dir.x, cy + dir.y, cz + dir.z);
+  }
+
+  project(x, y, z) {
+    _v2.set(x, y, z).project(this.camera);
+    if (_v2.z > 1 || _v2.z < -1) return null;
+    const W = window.innerWidth, H = window.innerHeight;
+    const sx = (_v2.x + 1) / 2 * W, sy = (1 - _v2.y) / 2 * H;
+    if (sx < -50 || sx > W + 50 || sy < -50 || sy > H + 50) return null;
+    return { x: sx, y: sy };
+  }
+
+  updateHUD(dt) {
+    const hud = this.hud, me = this.me;
+    hud.setHealth(me.hp);
+    // wave text
+    let alive = 0;
+    for (const i of this.intruders.values()) if (i.alive) alive++;
+    if (this.gotFull || this.isHost) {
+      if (this.phase === 'intro') hud.setWave('Welcome home', `Something's not right... (${Math.max(0, Math.ceil(this.phaseT))})`);
+      else if (this.phase === 'active') hud.setWave(`Wave ${this.wave}`, `${alive} intruder${alive === 1 ? '' : 's'} left inside`);
+      else hud.setWave(`Wave ${this.wave} cleared!`, `Next wave in ${Math.max(0, Math.ceil(this.phaseT))}s`);
+    }
+    // prompt
+    const t = this.findInteraction();
+    if (t) {
+      const p = this.project(t.pos[0], t.pos[1], t.pos[2]);
+      if (p) hud.showPrompt(t, t.name, t.action, t.size, p.x, p.y);
+      else hud.hidePrompt();
+    } else hud.hidePrompt();
+    // labels
+    const labels = [];
+    for (const i of this.intruders.values()) {
+      if (!i.alive || i.hp >= 100) continue;
+      if (this.me.pos.distanceTo(_v.set(i.x, i.y, i.z)) > 16) continue;
+      const p = this.project(i.x, i.y + (i.crouch ? 1.3 : 2.0), i.z);
+      if (p) labels.push({ x: p.x, y: p.y, name: TYPES[i.type].name, hp: i.hp / 100, color: '#ffb3b3' });
+    }
+    for (const r of this.remotes.values()) {
+      if (!r.rig.root.visible) continue;
+      const p = this.project(r.x, r.y + 2.0, r.z);
+      if (p) labels.push({ x: p.x, y: p.y, name: r.name + (r.dead ? ' (down)' : ''), hp: r.hp < 100 ? r.hp / 100 : null, color: '#bfe6ff' });
+    }
+    hud.renderLabels(labels);
+    hud.updateBubbles(dt, (key) => {
+      const i = this.intruders.get(key);
+      if (!i || i.removed) return null;
+      if (this.me.pos.distanceTo(_v.set(i.x, i.y, i.z)) > 20) return null;
+      return this.project(i.x, i.y + (i.crouch ? 1.45 : 2.15), i.z);
+    });
+    // fps
+    this.fpsT += dt; this.fpsN++;
+    if (this.fpsT >= 0.5) {
+      hud.setFps(this.settings.fps, Math.round(this.fpsN / this.fpsT));
+      this.fpsT = 0; this.fpsN = 0;
+    }
+  }
+}
+
+export { DEFAULT_LOOK };
