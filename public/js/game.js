@@ -450,6 +450,16 @@ export class Game {
     this.hud.clearWorldUI();
     this.world.buildHouse(spec);
     this.world.setTimeOfDay(spec.time || 'sunset');
+    if (respawn) {
+      // new house = fresh start: everyone's hotbar and backpack are emptied
+      this.me.inv.fill(null);
+      this.me.sel = -1;
+      this.me.flashlight = false;
+      this.me.pending = null;
+      this.me.swing = null;
+      this.hud.closeInventory();
+      this.renderInv();
+    }
     if (respawn || this.me.dead) this.respawn();
   }
 
