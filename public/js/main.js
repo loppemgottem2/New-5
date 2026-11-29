@@ -6,7 +6,7 @@ import { renderItemIcons } from './items.js';
 import { HUD } from './ui.js';
 import { Game } from './game.js';
 import { createNet } from './net.js';
-import { initAudio, setVolume, sfx } from './audio.js';
+import { initAudio, setVolume, sfx, setAmbience } from './audio.js';
 import { pick } from './util.js';
 
 const $ = (id) => document.getElementById(id);
@@ -433,6 +433,7 @@ function frame(dt) {
       camera.lookAt(Math.sin(a) * 6 - 5.5, 2.2, -16);
     }
   }
+  if (!game.running) setAmbience(world.timeOfDay || 'sunset', false, curScreen === 'menu');
   renderer.toneMappingExposure = world.exposure;
   renderer.render(scene, camera);
 }

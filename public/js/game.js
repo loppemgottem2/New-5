@@ -5,8 +5,12 @@ import { buildHumanoid, animateRig, startAction, setHeld, setFirstPerson, dispos
 import { ITEMS, FIST, isWeapon, makeItemMesh, makeGroundItem } from './items.js';
 import { Intruder, TYPES, TYPE_CODES } from './ai.js';
 import { HOTBAR, BAG } from './ui.js';
-import { sfx } from './audio.js';
+import { sfx, setAmbience } from './audio.js';
 import { clamp, damp, angDamp, rand, pick, shuffle, circleRect } from './util.js';
+import { capsuleHitsRig, sphereHitsRig, startRagdoll, updateRagdoll, stopRagdoll, jointPositions } from './physics.js';
+
+const PART_MUL = { head: 1.6, torso: 1.0, arm: 0.75, leg: 0.8 };
+const STRIKE = { swing: [0.3, 0.72], punch: [0.2, 0.6], axe: [0.3, 0.72] };
 
 const INV_SIZE = HOTBAR + BAG;
 const GRAV = 20;
@@ -239,6 +243,12 @@ export class Game {
         this.applyHouse(e.spec, true);
         break;
       }
+      case 'rag': {
+        if (!host) return;
+        const i = this.intruders.get(e.id);
+        if (i) i.startRag(e.ix || 0, e.iy || 0, e.iz || 0, e.dur, e.part || 'torso');
+        break;
+      }
       case 'tod': {
         if (!host) return;
         if (this.world.houseSpec) this.world.houseSpec.time = e.t;
@@ -317,7 +327,8 @@ export class Game {
       case 'fx': {
         if (!host) return;
         const d = Math.hypot(this.me.pos.x - e.x, this.me.pos.z - e.z);
-        if (e.k === 'hit') sfx.hit(d);
+        if (e.k.startsWith('imp_')) { if (e.from !== this.myId) sfx.impact(e.k.slice(4), d); }
+        else if (e.k === 'hit') sfx.impact('fist', d);
         else if (e.k === 'throw') sfx.throwF(d);
         else if (e.k === 'crash') sfx.crash(d);
         else if (e.k === 'alert') sfx.alert(d);
@@ -416,6 +427,8 @@ export class Game {
     this.phaseT = 7;
     this.bcast({ e: 'house', spec });
     for (const o of this.world.outsideItems) this.hostSpawnItem(o.type, o.x, o.y, o.z, { ry: o.ry });
+    // some lights were left on, some off
+    for (const it of this.world.inter.values()) if (it.kind === 'switch' && Math.random() < 0.35) this.hostSetInter(it.id, true);
   }
 
   /** Rebuild the house locally (every client) and reset the round state. */
@@ -445,6 +458,7 @@ export class Game {
 
   respawn() {
     const me = this.me;
+    if (me.rig.rag) stopRagdoll(me.rig);
     me.dead = false; me.spec = false; me.gameOver = false;
     me.hp = 100;
     me.pos.set(PLAYER_SPAWN.x + rand(-1.5, 1.5), 0, PLAYER_SPAWN.z);
@@ -554,7 +568,9 @@ export class Game {
       case 'hit': {
         const i = this.intruders.get(m.id);
         if (!i || !i.alive) return;
-        i.damage(clamp(+m.dmg || 0, 0, 40), from, +m.x || 0, +m.z || 0);
+        const dmg = clamp(+m.dmg || 0, 0, 80);
+        i.damage(dmg, from, +m.x || 0, +m.z || 0, { ix: +m.ix || 0, iz: +m.iz || 0, part: m.part, knock: clamp(+m.knock || 0, 0, 1) });
+        if (this.online) this.bcast({ e: 'fx', k: 'imp_' + (m.mat || 'fist'), x: +i.x.toFixed(1), z: +i.z.toFixed(1), from });
         break;
       }
       case 'gren': {
@@ -593,6 +609,35 @@ export class Game {
     } else if ((this.phase === 'won' || this.phase === 'lost') && this.phaseT <= 0) this.startRound();
   }
 
+  /** Random floor, then a room weighted by darkness and each type's favorite rooms, then a spot. */
+  pickSpawn(type) {
+    const w = this.world;
+    const kitchen = w.rooms.find((r) => r.id === 'kitchen');
+    let rooms;
+    if (type === 'squatter' && kitchen && Math.random() < 0.55) rooms = [kitchen];
+    else {
+      const li = Math.floor(Math.random() * w.levels.length);
+      rooms = w.rooms.filter((r) => (r.level || 0) === li);
+      if (!rooms.length) rooms = w.rooms;
+    }
+    const fav = { grandpa: ['living', 'kitchen', 'game', 'dining'], grandma: ['living', 'bed1', 'bed2', 'lounge', 'bed3'], squatter: ['kitchen', 'storage', 'laundry', 'attic'] }[type] || [];
+    const weights = rooms.map((r) => {
+      const cx = (r.rect.x0 + r.rect.x1) / 2, cz = (r.rect.z0 + r.rect.z1) / 2;
+      const dark = w.lightAt(cx, cz, r.base) < 0.35;
+      return (dark ? 1.7 : 1) * (fav.includes(r.id) ? 1.8 : 1);
+    });
+    let t = Math.random() * weights.reduce((a, b) => a + b, 0), room = rooms[0];
+    for (let i = 0; i < rooms.length; i++) { t -= weights[i]; if (t <= 0) { room = rooms[i]; break; } }
+    // inside the room, lean toward its darker spots
+    const nav = w.navs[room.level] || w.nav;
+    let p = nav.randomPointIn(room.rect, 0.5), pl = w.lightAt(p.x, p.z, room.base);
+    for (let k = 0; k < 3; k++) {
+      const q = nav.randomPointIn(room.rect, 0.5), ql = w.lightAt(q.x, q.z, room.base);
+      if (ql < pl && Math.random() < 0.6) { p = q; pl = ql; }
+    }
+    return { room, p };
+  }
+
   /** One-time spawn of the intruders for this round, in random rooms, with random difficulty. */
   spawnIntruders() {
     const w = this.world;
@@ -625,9 +670,7 @@ export class Game {
         this.hostSetInter('sw_' + best.room.id, false);
         continue;
       }
-      const kitchen = w.rooms.find((r) => r.id === 'kitchen');
-      const room = type === 'squatter' && kitchen && Math.random() < 0.6 ? kitchen : pick(w.rooms);
-      const p = (w.navs[room.level] || w.nav).randomPointIn(room.rect, 0.5);
+      const { room, p } = this.pickSpawn(type);
       this.intruders.set(id, new Intruder(this, id, type, p.x, p.z, rand(0, 6.28), diff, room.base ?? yb));
     }
     // items for this house
@@ -642,6 +685,9 @@ export class Game {
     this.hostSpawnAtSpot('knife', (s) => s.room === 'kitchen');
     this.hostSpawnAtSpot('flashlight', (s) => s.room === 'hall' || s.room === 'living');
     if (Math.random() < 0.6) this.hostSpawnAtSpot('grenade', (s) => s.container && s.container.startsWith('cab'));
+    // a few random things tucked away in cupboards and wardrobes
+    const extra = 2 + Math.floor(Math.random() * 3);
+    for (let k = 0; k < extra; k++) this.hostSpawnAtSpot(pick(['soda', 'soda', 'medkit', 'knife', 'flashlight', 'grenade', 'pan']), (s) => !!s.container);
     this.hostToast(`${types.length} intruders are in your house!`, 'big', 3500);
   }
 
@@ -720,7 +766,11 @@ export class Game {
       if (!f.hit && spd > 3.5) {
         for (const pl of this.aiPlayers()) {
           const d = Math.hypot(pl.x - f.x, pl.z - f.z);
-          if (d < f.rad + 0.34 && f.y < pl.y + 1.8 && f.y + f.h > pl.y + 0.1) {
+          if (d > f.rad + 1.2) continue;
+          const rig = this.playerRig(pl.id);
+          const hitLimb = rig ? sphereHitsRig(new THREE.Vector3(f.x, f.y + f.h / 2, f.z), Math.max(f.rad, f.h * 0.45) * 0.85, rig)
+            : (d < f.rad + 0.34 && f.y < pl.y + 1.8 && f.y + f.h > pl.y + 0.1);
+          if (hitLimb) {
             const dmg = clamp(f.mass * spd * 0.33, 6, 55);
             this.hostDamagePlayer(pl.id, dmg, f.x, f.z, 'furniture');
             this.hostFx('crash', f.x, f.z);
@@ -854,13 +904,13 @@ export class Game {
     const s = this.me.inv[i];
     if (!s || ITEMS[s.type].kind !== 'heal') return;
     if (this.me.hp >= 100) { this.hud.toast('Your health is already full'); return; }
-    this.heal(ITEMS[s.type].heal);
+    this.heal(ITEMS[s.type].heal, s.type);
     this.consumeSlot(i);
   }
   renderInv() { this.hud.renderHotbar(this.me.inv, this.me.sel); }
-  heal(n) {
+  heal(n, type = 'medkit') {
     this.me.hp = Math.min(100, this.me.hp + n);
-    sfx.heal();
+    sfx.heal(type);
     this.hud.toast(`+${n} health`, 'good', 1400);
   }
 
@@ -881,6 +931,7 @@ export class Game {
       me.hp = 0;
       me.dead = true;
       me.deadT = 2.5;
+      startRagdoll(me.rig, this.world, { x: ((me.pos.x - e.x) / d) * 3, y: 1.5, z: ((me.pos.z - e.z) / d) * 3 }, -1);
       me.spec = false;
       me.gameOver = false;
       me.flashlight = false;
@@ -910,8 +961,9 @@ export class Game {
       case 'melee':
         this.act(type ? 'swing' : 'punch');
         me.cd = def.cd;
-        me.pending = { t: type ? 0.2 : 0.13, kind: 'melee', def };
-        sfx.swing();
+        // the weapon has to actually touch a limb during the strike part of the swing
+        me.swing = { def, type, action: type ? 'swing' : 'punch', hits: new Set(), prevA: null, prevB: null };
+        sfx.swing(def.mat);
         break;
       case 'throw':
         this.act('grenade');
@@ -943,28 +995,7 @@ export class Game {
     const p = me.pending;
     me.pending = null;
     if (me.dead) return;
-    if (p.kind === 'melee') {
-      const def = p.def;
-      let best = null, bd = 99;
-      const fx = Math.sin(me.bodyYaw), fz = Math.cos(me.bodyYaw);
-      for (const i of this.intruders.values()) {
-        if (!i.alive) continue;
-        const dx = i.x - me.pos.x, dz = i.z - me.pos.z;
-        const d = Math.hypot(dx, dz);
-        if (d > def.range + 0.3) continue;
-        if (Math.abs(i.y - me.pos.y) > 1.3) continue;
-        const dot = d > 0.01 ? (dx * fx + dz * fz) / d : 1;
-        if (dot < 0.42 && d > 0.8) continue;
-        if (this.world.losBlocked(me.pos.x, me.pos.z, i.x, i.z, 0.9, me.pos.y)) continue;
-        if (d < bd) { bd = d; best = i; }
-      }
-      if (best) {
-        this.toHost({ a: 'hit', id: best.id, dmg: def.dmg, x: +me.pos.x.toFixed(2), z: +me.pos.z.toFixed(2) });
-        if (!this.isHost) { flashRig(best.rig); sfx.hit(0); }
-        this.shake = Math.max(this.shake, 0.15);
-        if (this.settings.vibrate && navigator.vibrate) { try { navigator.vibrate(25); } catch { /* */ } }
-      }
-    } else if (p.kind === 'grenade') {
+    if (p.kind === 'grenade') {
       const slot = me.sel;
       const s = me.inv[slot];
       if (!s || s.type !== 'grenade') return;
@@ -976,9 +1007,54 @@ export class Game {
     } else if (p.kind === 'heal') {
       const s = me.inv[p.slot];
       if (!s || s.type !== p.type) return;
-      this.heal(ITEMS[p.type].heal);
+      this.heal(ITEMS[p.type].heal, p.type);
       this.consumeSlot(p.slot);
     }
+  }
+
+  /** Weapon (or fist) hitbox of a rig as a capsule {A, B, r}. */
+  weaponCapsule(rig, def) {
+    rig.root.updateMatrixWorld(true);
+    if (rig.held && def && def.hit) {
+      return { A: rig.held.localToWorld(new THREE.Vector3(0, def.hit.from, 0)), B: rig.held.localToWorld(new THREE.Vector3(0, def.hit.len, 0)), r: def.hit.r };
+    }
+    const A = rig.handR.localToWorld(new THREE.Vector3(0, 0.02, 0));
+    const B = rig.handR.localToWorld(new THREE.Vector3(0, -0.05, 0.01));
+    return { A, B, r: 0.065 };
+  }
+
+  /** Check the local player's swing against intruder limbs every frame of the strike window. */
+  updateSwing() {
+    const me = this.me, sw = me.swing;
+    if (!sw) return;
+    const a = me.rig.anim;
+    if (me.dead || a.action !== sw.action) { me.swing = null; return; }
+    const [w0, w1] = STRIKE[sw.action];
+    if (a.actionP < w0) return;
+    if (a.actionP > w1) { me.swing = null; return; }
+    const cap = this.weaponCapsule(me.rig, sw.type ? sw.def : null);
+    for (const i of this.intruders.values()) {
+      if (!i.alive || sw.hits.has(i.id)) continue;
+      if (Math.hypot(i.x - me.pos.x, i.z - me.pos.z) > 3.5) continue;
+      let part = capsuleHitsRig(cap.A, cap.B, cap.r, i.rig);
+      // sweep: the tip's path since last frame also counts (fast swings)
+      if (!part && sw.prevB) part = capsuleHitsRig(sw.prevB, cap.B, cap.r, i.rig);
+      if (!part) continue;
+      sw.hits.add(i.id);
+      const dmg = Math.round(sw.def.dmg * (PART_MUL[part] || 1));
+      const dx = i.x - me.pos.x, dz = i.z - me.pos.z, d = Math.hypot(dx, dz) || 1;
+      this.toHost({ a: 'hit', id: i.id, dmg, x: +me.pos.x.toFixed(2), z: +me.pos.z.toFixed(2), part, knock: sw.def.knock || 0, ix: +(dx / d).toFixed(2), iz: +(dz / d).toFixed(2), mat: sw.def.mat || 'fist' });
+      sfx.impact(sw.def.mat || 'fist', 0, part);
+      if (!this.isHost) flashRig(i.rig);
+      this.shake = Math.max(this.shake, 0.18);
+      if (this.settings.vibrate && navigator.vibrate) { try { navigator.vibrate(30); } catch { /* */ } }
+    }
+    sw.prevA = cap.A; sw.prevB = cap.B;
+  }
+
+  playerRig(id) {
+    if (id === this.myId) return this.me.rig;
+    return this.remotes.get(id)?.rig || null;
   }
 
   camDir(out) {
@@ -1077,6 +1153,7 @@ export class Game {
     me.pos.y += me.vy * dt;
     if (me.pos.y <= ground) {
       me.pos.y = ground;
+      if (me.vy < -5) sfx.land();
       if (me.vy < 0) me.vy = 0;
       me.grounded = true;
     } else if (me.pos.y > ground + 0.05) me.grounded = false;
@@ -1088,7 +1165,7 @@ export class Game {
     // footsteps
     if (me.grounded && me.speed > 1) {
       me.stepT -= dt * me.speed;
-      if (me.stepT <= 0) { me.stepT = 1.6; sfx.step(); }
+      if (me.stepT <= 0) { me.stepT = 1.6; sfx.step(this.world.roomAt(me.pos.x, me.pos.z, me.pos.y)?.floor || 'grass'); }
     }
     // attack
     if ((inp.attackPressed || inp.attack) && !this.hud.inventoryOpen) this.tryAttack();
@@ -1229,7 +1306,8 @@ export class Game {
         const di = Math.hypot(i.x - e.x, i.z - e.z, (i.y + 0.9) - e.y);
         if (di > R || w.losBlocked(e.x, e.z, i.x, i.z, 0.6, e.y)) continue;
         const dmg = 175 * Math.pow(1 - di / R, 0.7);
-        i.damage(dmg, e.owner, e.x, e.z);
+        const ddx = i.x - e.x, ddz = i.z - e.z, dl = Math.hypot(ddx, ddz) || 1;
+        i.damage(dmg, e.owner, e.x, e.z, { ix: ddx / dl, iz: ddz / dl, blast: true, part: 'torso', knock: 1 });
       }
       for (const f of w.furniture) {
         if (f.state === 'carried') continue;
@@ -1313,6 +1391,9 @@ export class Game {
       r.yaw = angDamp(r.yaw, r.tyaw, 14, dt);
       const stale = this.time - r.lastT > 8;
       r.rig.root.visible = r.init && !stale;
+      if (r.dead && !(r.rig.rag && r.rig.rag.active) && r.init) startRagdoll(r.rig, this.world, { x: rand(-2, 2), y: 1, z: rand(-2, 2) }, -1);
+      if (!r.dead && r.rig.rag && r.rig.rag.active) stopRagdoll(r.rig);
+      if (r.rig.rag && r.rig.rag.active) { updateRagdoll(r.rig, dt); continue; }
       r.rig.root.position.set(r.x, r.y, r.z);
       r.rig.root.rotation.y = r.yaw;
       const a = r.rig.anim;
@@ -1351,17 +1432,27 @@ export class Game {
     }
     for (const it of this.items.values()) it.mesh.visible = !it.container || this.world.isContainerOpen(it.container);
     this.renderMe(dt);
+    this.updateSwing();
     this.updateFx(dt);
     this.updateCamera(dt);
     // indoors the sky light is blocked by the roof: dim ambient so rooms with the lights off are dark
     const cp = this.camera.position;
     const inside = this.world.isInside(cp.x, cp.z) && cp.y < HOUSE.top;
     this.world.hemi.intensity = damp(this.world.hemi.intensity, inside ? this.world.hemiIn : this.world.hemiOut, 4, dt);
+    setAmbience(this.world.timeOfDay || 'sunset', inside);
     this.updateHUD(dt);
   }
 
   renderMe(dt) {
     const me = this.me, rig = me.rig;
+    if (rig.rag && rig.rag.active) {
+      updateRagdoll(rig, dt);
+      const p = rig.rag.p[0];
+      me.pos.set(p.x, Math.max(0, p.y - 0.9), p.z); // camera follows the body
+      this.world.spot.intensity = 0;
+      setFirstPerson(rig, false);
+      return;
+    }
     rig.root.position.copy(me.pos);
     rig.root.rotation.y = me.bodyYaw;
     const a = rig.anim;

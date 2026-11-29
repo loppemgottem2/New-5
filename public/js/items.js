@@ -4,20 +4,22 @@ import * as THREE from 'three';
 import { compactHierarchy } from './merge.js';
 
 export const ITEMS = {
-  broom: { name: 'Broom', kind: 'melee', dmg: 14, range: 2.1, cd: 0.55, size: 'l', stack: 1 },
-  bat: { name: 'Baseball Bat', kind: 'melee', dmg: 26, range: 1.9, cd: 0.6, size: 'm', stack: 1 },
-  pan: { name: 'Frying Pan', kind: 'melee', dmg: 20, range: 1.7, cd: 0.5, size: 'm', stack: 1 },
-  knife: { name: 'Kitchen Knife', kind: 'melee', dmg: 17, range: 1.5, cd: 0.32, size: 's', stack: 1 },
-  shovel: { name: 'Shovel', kind: 'melee', dmg: 30, range: 2.1, cd: 0.8, size: 'l', stack: 1 },
-  rake: { name: 'Rake', kind: 'melee', dmg: 16, range: 2.3, cd: 0.6, size: 'l', stack: 1 },
-  golf: { name: 'Golf Club', kind: 'melee', dmg: 22, range: 2.0, cd: 0.55, size: 'm', stack: 1 },
+  // hit: the weapon's hitbox, a capsule from the grip up to len (meters) with radius r
+  // knock: chance a hit knocks the intruder over; mat: impact sound
+  broom: { name: 'Broom', kind: 'melee', dmg: 16, range: 2.1, cd: 0.55, size: 'l', stack: 1, hit: { from: 0.75, len: 1.33, r: 0.09 }, knock: 0.08, mat: 'soft' },
+  bat: { name: 'Baseball Bat', kind: 'melee', dmg: 40, range: 1.9, cd: 0.65, size: 'm', stack: 1, hit: { from: 0.15, len: 0.78, r: 0.045 }, knock: 0.45, mat: 'wood' },
+  pan: { name: 'Frying Pan', kind: 'melee', dmg: 32, range: 1.7, cd: 0.55, size: 'm', stack: 1, hit: { from: 0.18, len: 0.43, r: 0.13 }, knock: 0.32, mat: 'pan' },
+  knife: { name: 'Kitchen Knife', kind: 'melee', dmg: 30, range: 1.5, cd: 0.35, size: 's', stack: 1, hit: { from: 0.06, len: 0.3, r: 0.03 }, knock: 0.04, mat: 'blade' },
+  shovel: { name: 'Shovel', kind: 'melee', dmg: 42, range: 2.1, cd: 0.85, size: 'l', stack: 1, hit: { from: 0.5, len: 1.14, r: 0.11 }, knock: 0.55, mat: 'metal' },
+  rake: { name: 'Rake', kind: 'melee', dmg: 22, range: 2.3, cd: 0.6, size: 'l', stack: 1, hit: { from: 0.6, len: 1.16, r: 0.12 }, knock: 0.15, mat: 'wood' },
+  golf: { name: 'Golf Club', kind: 'melee', dmg: 34, range: 2.0, cd: 0.55, size: 'm', stack: 1, hit: { from: 0.4, len: 0.88, r: 0.05 }, knock: 0.35, mat: 'metal' },
   grenade: { name: 'Grenade', kind: 'throw', size: 's', stack: 3 },
   teddy: { name: 'Teddy Bear', kind: 'gift', size: 's', stack: 1 },
   medkit: { name: 'First Aid Kit', kind: 'heal', heal: 50, size: 's', stack: 3 },
   soda: { name: 'Soda', kind: 'heal', heal: 15, size: 's', stack: 5 },
   flashlight: { name: 'Flashlight', kind: 'light', size: 's', stack: 1 },
 };
-export const FIST = { name: 'Fists', kind: 'melee', dmg: 8, range: 1.4, cd: 0.4 };
+export const FIST = { name: 'Fists', kind: 'melee', dmg: 9, range: 1.4, cd: 0.4, knock: 0.04, mat: 'fist' };
 
 /** Does holding this count as "showing a weapon"? */
 export function isWeapon(type) {
@@ -73,10 +75,25 @@ export function makeItemMesh(type) {
       break;
     }
     case 'knife': {
-      add(g, new THREE.BoxGeometry(0.025, 0.11, 0.02), dark, 0, 0.0, 0);
-      const b = add(g, new THREE.BoxGeometry(0.035, 0.2, 0.004), metal, 0.005, 0.15, 0);
-      b.scale.x = 1;
-      add(g, new THREE.ConeGeometry(0.018, 0.05, 4), metal, 0.01, 0.27, 0).scale.z = 0.12;
+      // rounded handle with rivets, steel bolster, and a tapered blade whose edge faces forward
+      const handle = add(g, new THREE.CapsuleGeometry(0.014, 0.085, 4, 10), mat('#2a1e16', 0.6), 0, 0.0, -0.002);
+      handle.scale.set(0.8, 1, 1.25);
+      for (const y of [-0.025, 0.02]) add(g, new THREE.CylinderGeometry(0.004, 0.004, 0.026, 6), metal, 0, y, 0).rotation.z = Math.PI / 2;
+      add(g, new THREE.BoxGeometry(0.026, 0.016, 0.034), metal, 0, 0.058, 0.004);
+      const sh = new THREE.Shape();
+      sh.moveTo(-0.012, 0); // spine side at -z, edge at +z
+      sh.lineTo(-0.012, 0.19);
+      sh.quadraticCurveTo(-0.004, 0.235, 0.005, 0.25);
+      sh.quadraticCurveTo(0.024, 0.18, 0.026, 0.08);
+      sh.lineTo(0.026, 0.0);
+      sh.lineTo(-0.012, 0);
+      const bg = new THREE.ExtrudeGeometry(sh, { depth: 0.003, bevelEnabled: true, bevelThickness: 0.0012, bevelSize: 0.001, bevelSegments: 1 });
+      bg.translate(0, 0, -0.0015);
+      const blade = new THREE.Mesh(bg, mat('#d4d9de', 0.2, 0.9));
+      blade.rotation.y = -Math.PI / 2; // shape x -> item z (edge forward), extrusion -> item x
+      blade.position.y = 0.064;
+      blade.castShadow = true;
+      g.add(blade);
       break;
     }
     case 'shovel': {
@@ -95,7 +112,8 @@ export function makeItemMesh(type) {
     case 'golf': {
       add(g, new THREE.CylinderGeometry(0.009, 0.007, 0.9, 6), metal, 0, 0.38, 0);
       add(g, new THREE.CylinderGeometry(0.016, 0.014, 0.2, 8), dark, 0, 0.0, 0);
-      add(g, new THREE.BoxGeometry(0.1, 0.045, 0.03), metal, 0.04, 0.84, 0);
+      const head = add(g, new THREE.BoxGeometry(0.03, 0.05, 0.11), metal, 0, 0.845, 0.045);
+      head.rotation.x = 0.15;
       break;
     }
     case 'grenade': {

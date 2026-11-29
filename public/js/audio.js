@@ -1,19 +1,36 @@
-// Tiny WebAudio synth for game sound effects (no audio files needed).
+// Realistic-ish synthesized sound: filtered noise, body resonances and a short room reverb.
+// No audio files are needed; every sound is built from noise + oscillators at play time.
 let ctx = null;
-let master = null;
+let master = null, dry = null, wet = null;
 let volume = 0.7;
-let noiseBuf = null;
+let white = null, brown = null;
+let amb = null;
 
 export function initAudio() {
   if (ctx) { if (ctx.state === 'suspended') ctx.resume(); return; }
   try {
     ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -16; comp.ratio.value = 3; comp.attack.value = 0.003; comp.release.value = 0.2;
+    comp.connect(ctx.destination);
     master = ctx.createGain();
     master.gain.value = volume;
-    master.connect(ctx.destination);
-    noiseBuf = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
-    const d = noiseBuf.getChannelData(0);
-    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    master.connect(comp);
+    dry = ctx.createGain(); dry.gain.value = 1; dry.connect(master);
+    // short, warm room reverb
+    const verb = ctx.createConvolver();
+    verb.buffer = impulse(1.3, 2.6);
+    wet = ctx.createGain(); wet.gain.value = 0.22;
+    verb.connect(wet).connect(master);
+    dry.verb = verb;
+    white = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
+    const w = white.getChannelData(0);
+    for (let i = 0; i < w.length; i++) w[i] = Math.random() * 2 - 1;
+    brown = ctx.createBuffer(1, ctx.sampleRate * 4, ctx.sampleRate);
+    const b = brown.getChannelData(0);
+    let last = 0;
+    for (let i = 0; i < b.length; i++) { last = (last + 0.02 * (Math.random() * 2 - 1)) / 1.02; b[i] = last * 3.5; }
+    startAmbience();
   } catch {
     ctx = null;
   }
@@ -23,64 +40,285 @@ export function setVolume(v) {
   if (master) master.gain.value = v;
 }
 
-function env(g, t, a, peak, dur) {
-  g.gain.setValueAtTime(0.0001, t);
-  g.gain.exponentialRampToValueAtTime(peak, t + a);
-  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-}
-function tone(freq, dur, type = 'sine', peak = 0.3, slide = 0, delay = 0) {
-  if (!ctx) return;
-  const t = ctx.currentTime + delay;
-  const o = ctx.createOscillator();
-  const g = ctx.createGain();
-  o.type = type;
-  o.frequency.setValueAtTime(freq, t);
-  if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(20, freq * slide), t + dur);
-  env(g, t, 0.005, peak, dur);
-  o.connect(g).connect(master);
-  o.start(t);
-  o.stop(t + dur + 0.05);
-}
-function noise(dur, filterFreq = 1200, peak = 0.3, type = 'lowpass', delay = 0, q = 1) {
-  if (!ctx) return;
-  const t = ctx.currentTime + delay;
-  const s = ctx.createBufferSource();
-  s.buffer = noiseBuf;
-  const f = ctx.createBiquadFilter();
-  f.type = type;
-  f.frequency.value = filterFreq;
-  f.Q.value = q;
-  const g = ctx.createGain();
-  env(g, t, 0.004, peak, dur);
-  s.connect(f).connect(g).connect(master);
-  s.start(t, Math.random() * 0.5);
-  s.stop(t + dur + 0.05);
+function impulse(sec, decay) {
+  const len = Math.floor(ctx.sampleRate * sec);
+  const buf = ctx.createBuffer(2, len, ctx.sampleRate);
+  for (let c = 0; c < 2; c++) {
+    const d = buf.getChannelData(c);
+    for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, decay);
+  }
+  return buf;
 }
 
-/** Positional volume falloff helper. */
-function vol(d) { return Math.max(0, 1 - d / 30); }
+/** Output bus with optional distance damping + reverb send. */
+function out(gain = 1, dist = 0, verb = 0.6) {
+  const g = ctx.createGain();
+  const att = Math.max(0, 1 - dist / 32);
+  g.gain.value = gain * att * att;
+  if (dist > 6) {
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = Math.max(700, 12000 - dist * 420);
+    g.connect(lp).connect(dry);
+    if (verb) { const s = ctx.createGain(); s.gain.value = verb; lp.connect(s).connect(dry.verb); }
+  } else {
+    g.connect(dry);
+    if (verb) { const s = ctx.createGain(); s.gain.value = verb; g.connect(s).connect(dry.verb); }
+  }
+  return g;
+}
+const now = () => ctx.currentTime;
+
+/** Filtered noise burst. */
+function noise({ t = 0, dur = 0.2, type = 'bandpass', f = 1000, f2 = null, q = 1, gain = 0.4, attack = 0.004, buf = null, dest }) {
+  const t0 = now() + t;
+  const s = ctx.createBufferSource();
+  s.buffer = buf || white;
+  const fl = ctx.createBiquadFilter();
+  fl.type = type; fl.Q.value = q;
+  fl.frequency.setValueAtTime(f, t0);
+  if (f2) fl.frequency.exponentialRampToValueAtTime(Math.max(30, f2), t0 + dur);
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.0001, t0);
+  g.gain.exponentialRampToValueAtTime(gain, t0 + attack);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  s.connect(fl).connect(g).connect(dest);
+  s.start(t0, Math.random() * 1.5, dur + 0.1);
+  return g;
+}
+/** Decaying sine partial (resonances, clangs, thumps). */
+function tone({ t = 0, f = 200, f2 = null, dur = 0.3, gain = 0.3, type = 'sine', attack = 0.002, dest }) {
+  const t0 = now() + t;
+  const o = ctx.createOscillator();
+  o.type = type;
+  o.frequency.setValueAtTime(f, t0);
+  if (f2) o.frequency.exponentialRampToValueAtTime(Math.max(20, f2), t0 + dur);
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.0001, t0);
+  g.gain.exponentialRampToValueAtTime(gain, t0 + attack);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  o.connect(g).connect(dest);
+  o.start(t0);
+  o.stop(t0 + dur + 0.05);
+}
+const jitter = (v, amt = 0.08) => v * (1 + (Math.random() * 2 - 1) * amt);
+
+/** A dull body thud (punches, falls, furniture on bodies). */
+function thud(dest, gain = 0.5, f = 95) {
+  tone({ f: jitter(f), f2: f * 0.55, dur: 0.16, gain, dest });
+  noise({ type: 'lowpass', f: 380, dur: 0.09, gain: gain * 0.8, dest });
+}
 
 export const sfx = {
-  click() { tone(900, 0.05, 'square', 0.08); },
-  pickup() { tone(660, 0.08, 'triangle', 0.2); tone(990, 0.1, 'triangle', 0.18, 0, 0.06); },
-  swing() { noise(0.18, 2400, 0.18, 'bandpass', 0, 2); },
-  hit(d = 0) { const v = vol(d); if (!v) return; noise(0.12, 600, 0.5 * v); tone(120, 0.12, 'sine', 0.4 * v, 0.5); },
-  hurt() { tone(220, 0.25, 'sawtooth', 0.15, 0.6); noise(0.15, 800, 0.3); },
-  door(d = 0) { const v = vol(d); if (!v) return; tone(180, 0.25, 'triangle', 0.1 * v, 1.5); noise(0.1, 500, 0.2 * v, 'lowpass', 0.15); },
-  sw() { tone(1400, 0.03, 'square', 0.1); noise(0.03, 3000, 0.15); },
-  throwF(d = 0) { const v = vol(d); if (!v) return; noise(0.35, 900, 0.25 * v, 'bandpass', 0, 1.5); },
-  crash(d = 0) { const v = vol(d); if (!v) return; noise(0.35, 1500, 0.5 * v); tone(90, 0.3, 'sine', 0.4 * v, 0.5); },
-  explode(d = 0) {
-    const v = Math.max(0.15, vol(d * 0.6));
-    noise(1.4, 400, 0.9 * v); noise(0.4, 2500, 0.5 * v); tone(60, 1.0, 'sine', 0.7 * v, 0.3);
+  click() { if (!ctx) return; noise({ type: 'bandpass', f: 3200, q: 2, dur: 0.018, gain: 0.08, dest: out(1, 0, 0) }); },
+  pickup() {
+    if (!ctx) return;
+    const d = out(0.9, 0, 0.3);
+    noise({ type: 'bandpass', f: 1800, f2: 2600, q: 0.8, dur: 0.14, gain: 0.14, attack: 0.02, dest: d });
+    noise({ t: 0.06, type: 'bandpass', f: 1200, q: 1, dur: 0.1, gain: 0.08, dest: d });
   },
-  heal() { tone(520, 0.12, 'sine', 0.2); tone(780, 0.18, 'sine', 0.2, 0, 0.1); tone(1040, 0.2, 'sine', 0.15, 0, 0.2); },
-  clear() { [523, 659, 784, 1046].forEach((f, i) => tone(f, 0.3, 'triangle', 0.2, 0, i * 0.12)); },
-  alert(d = 0) { const v = vol(d); if (!v) return; tone(300, 0.3, 'sawtooth', 0.08 * v, 1.6); },
-  jump() { tone(300, 0.1, 'sine', 0.08, 1.8); },
-  step() { noise(0.05, 300, 0.05); },
-  pin() { tone(2000, 0.05, 'square', 0.08); tone(1500, 0.05, 'square', 0.06, 0, 0.05); },
-  bounce() { tone(400, 0.05, 'square', 0.06); },
-  death() { tone(300, 0.8, 'sawtooth', 0.15, 0.25); },
-  error() { tone(200, 0.15, 'square', 0.12); tone(150, 0.2, 'square', 0.12, 0, 0.12); },
+  swing(mat = 'fist') {
+    if (!ctx) return;
+    const heavy = mat === 'metal' || mat === 'wood' || mat === 'pan';
+    const d = out(1, 0, 0.2);
+    const len = mat === 'blade' ? 0.16 : mat === 'fist' ? 0.13 : heavy ? 0.3 : 0.22;
+    const fc = mat === 'blade' ? 2600 : heavy ? 650 : 1100;
+    noise({ type: 'bandpass', f: fc * 0.6, f2: fc * 1.6, q: 1.6, dur: len * 0.55, gain: heavy ? 0.22 : 0.15, attack: len * 0.35, dest: d });
+    noise({ t: len * 0.5, type: 'bandpass', f: fc * 1.4, f2: fc * 0.7, q: 1.6, dur: len * 0.5, gain: heavy ? 0.12 : 0.08, dest: d });
+  },
+  /** Weapon impact on a body. mat: fist / wood / soft / metal / pan / blade */
+  impact(mat = 'fist', dist = 0, part = 'torso') {
+    if (!ctx) return;
+    const d = out(1, dist, 0.5);
+    switch (mat) {
+      case 'wood':
+        thud(d, 0.55, 110);
+        noise({ type: 'bandpass', f: jitter(900), q: 3, dur: 0.06, gain: 0.45, dest: d });
+        tone({ f: jitter(240), dur: 0.12, gain: 0.18, dest: d });
+        tone({ f: jitter(370), dur: 0.08, gain: 0.1, dest: d });
+        break;
+      case 'soft':
+        thud(d, 0.3, 120);
+        noise({ type: 'lowpass', f: 1600, dur: 0.12, gain: 0.25, dest: d });
+        break;
+      case 'metal':
+        thud(d, 0.5, 100);
+        noise({ type: 'highpass', f: 2500, dur: 0.03, gain: 0.3, dest: d });
+        for (const [f, g, t] of [[540, 0.14, 0.7], [1370, 0.09, 0.5], [2260, 0.06, 0.35], [3190, 0.04, 0.25]]) tone({ f: jitter(f, 0.03), dur: t, gain: g, dest: d });
+        break;
+      case 'pan':
+        thud(d, 0.45, 95);
+        noise({ type: 'highpass', f: 2000, dur: 0.03, gain: 0.25, dest: d });
+        for (const [f, g, t] of [[310, 0.2, 1.1], [820, 0.12, 0.8], [1460, 0.07, 0.55], [2330, 0.04, 0.4]]) tone({ f: jitter(f, 0.02), dur: t, gain: g, dest: d });
+        break;
+      case 'blade':
+        noise({ type: 'highpass', f: 3500, f2: 6500, dur: 0.07, gain: 0.25, dest: d });
+        noise({ t: 0.01, type: 'bandpass', f: 500, q: 1.2, dur: 0.12, gain: 0.35, dest: d });
+        thud(d, 0.3, 120);
+        break;
+      default: // fist
+        thud(d, 0.6, 85);
+        noise({ type: 'bandpass', f: 1200, q: 1.5, dur: 0.035, gain: 0.18, dest: d });
+    }
+    if (part === 'head') noise({ type: 'bandpass', f: 2200, q: 3, dur: 0.03, gain: 0.2, dest: d });
+  },
+  hit(d = 0) { sfx.impact('fist', d); },
+  hurt() {
+    if (!ctx) return;
+    const d = out(1, 0, 0.3);
+    thud(d, 0.5, 80);
+    noise({ t: 0.02, type: 'bandpass', f: 650, f2: 420, q: 2.5, dur: 0.22, gain: 0.2, attack: 0.02, dest: d }); // "oof" breath
+  },
+  door(dist = 0) {
+    if (!ctx) return;
+    const d = out(0.8, dist, 0.6);
+    // hinge creak: a buzzy low tone through a resonant filter with a little wobble
+    const t0 = now(), dur = 0.55;
+    const o = ctx.createOscillator();
+    o.type = 'sawtooth';
+    o.frequency.setValueAtTime(jitter(85), t0);
+    o.frequency.linearRampToValueAtTime(jitter(120), t0 + dur);
+    const lfo = ctx.createOscillator(); lfo.frequency.value = 18;
+    const lg = ctx.createGain(); lg.gain.value = 9;
+    lfo.connect(lg).connect(o.frequency);
+    const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 1100; bp.Q.value = 6;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(0.05, t0 + 0.08);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    o.connect(bp).connect(g).connect(d);
+    o.start(t0); lfo.start(t0); o.stop(t0 + dur + 0.05); lfo.stop(t0 + dur + 0.05);
+    noise({ t: 0.0, type: 'bandpass', f: 2400, q: 2, dur: 0.025, gain: 0.12, dest: d }); // latch
+    thud(d, 0.12, 140);
+  },
+  sw() {
+    if (!ctx) return;
+    const d = out(0.8, 0, 0.2);
+    noise({ type: 'highpass', f: 3500, dur: 0.008, gain: 0.25, dest: d });
+    noise({ t: 0.028, type: 'highpass', f: 2800, dur: 0.012, gain: 0.18, dest: d });
+  },
+  throwF(dist = 0) {
+    if (!ctx) return;
+    const d = out(1, dist, 0.3);
+    noise({ type: 'bandpass', f: 300, f2: 900, q: 1.2, dur: 0.4, gain: 0.25, attack: 0.15, dest: d });
+  },
+  crash(dist = 0) {
+    if (!ctx) return;
+    const d = out(1, dist, 0.6);
+    thud(d, 0.55, 75);
+    const n = 3 + Math.floor(Math.random() * 3);
+    for (let i = 0; i < n; i++) {
+      const t = Math.random() * 0.22;
+      noise({ t, type: 'bandpass', f: 400 + Math.random() * 1400, q: 4, dur: 0.06 + Math.random() * 0.08, gain: 0.25, dest: d });
+      tone({ t, f: 180 + Math.random() * 300, dur: 0.1, gain: 0.08, dest: d });
+    }
+  },
+  explode(dist = 0) {
+    if (!ctx) return;
+    const d = out(1.2, dist * 0.5, 0.9);
+    noise({ type: 'highpass', f: 1500, dur: 0.05, gain: 0.6, dest: d }); // crack
+    noise({ type: 'lowpass', f: 900, f2: 90, dur: 2.2, gain: 1.0, attack: 0.01, buf: brown, dest: d });
+    noise({ t: 0.05, type: 'lowpass', f: 400, f2: 60, dur: 2.8, gain: 0.7, buf: brown, dest: d });
+    tone({ f: 55, f2: 28, dur: 1.4, gain: 0.6, dest: d });
+    for (let i = 0; i < 6; i++) noise({ t: 0.2 + Math.random() * 1.2, type: 'bandpass', f: 1200 + Math.random() * 2000, q: 3, dur: 0.05, gain: 0.08, dest: d }); // debris
+  },
+  heal(type = 'medkit') {
+    if (!ctx) return;
+    const d = out(0.9, 0, 0.3);
+    if (type === 'soda') {
+      noise({ type: 'highpass', f: 2500, f2: 5000, dur: 0.35, gain: 0.18, attack: 0.005, dest: d }); // can opening fizz
+      noise({ t: 0.35, type: 'bandpass', f: 400, q: 2, dur: 0.15, gain: 0.12, dest: d }); // gulp
+      noise({ t: 0.6, type: 'bandpass', f: 380, q: 2, dur: 0.15, gain: 0.12, dest: d });
+    } else {
+      noise({ type: 'bandpass', f: 3000, f2: 1800, q: 1, dur: 0.4, gain: 0.12, attack: 0.05, dest: d }); // velcro/wrapper rip
+      noise({ t: 0.45, type: 'bandpass', f: 1500, q: 1, dur: 0.2, gain: 0.08, dest: d });
+    }
+  },
+  clear() {
+    if (!ctx) return;
+    const d = out(0.6, 0, 0.9);
+    [261.6, 329.6, 392, 523.3].forEach((f, i) => tone({ t: i * 0.08, f, dur: 2.0, gain: 0.06, attack: 0.3, dest: d }));
+  },
+  alert(dist = 0) {
+    if (!ctx) return;
+    const d = out(0.7, dist, 0.6);
+    thud(d, 0.25, 60); // a heavy footstep
+  },
+  jump() { if (!ctx) return; noise({ type: 'bandpass', f: 900, q: 0.8, dur: 0.12, gain: 0.06, attack: 0.03, dest: out(1, 0, 0.1) }); },
+  land() { if (!ctx) return; thud(out(1, 0, 0.2), 0.25, 90); },
+  step(surface = 'wood') {
+    if (!ctx) return;
+    const d = out(1, 0, 0.25);
+    const g = jitter(0.12, 0.25);
+    if (surface === 'grass') { noise({ type: 'bandpass', f: jitter(2200), q: 0.7, dur: 0.09, gain: g * 0.7, attack: 0.01, dest: d }); return; }
+    if (surface === 'carpet' || surface === 'carpet2') { noise({ type: 'lowpass', f: 450, dur: 0.07, gain: g * 0.8, dest: d }); return; }
+    if (surface === 'tile' || surface === 'marble' || surface === 'bathTile' || surface === 'concrete' || surface === 'dirtyTile') {
+      noise({ type: 'bandpass', f: jitter(2600), q: 2, dur: 0.025, gain: g, dest: d });
+      noise({ type: 'lowpass', f: 500, dur: 0.05, gain: g * 0.7, dest: d });
+      return;
+    }
+    // wood
+    noise({ type: 'bandpass', f: jitter(700), q: 2.5, dur: 0.05, gain: g, dest: d });
+    tone({ f: jitter(160), dur: 0.06, gain: g * 0.5, dest: d });
+  },
+  pin() {
+    if (!ctx) return;
+    const d = out(0.9, 0, 0.2);
+    noise({ type: 'highpass', f: 4000, dur: 0.01, gain: 0.2, dest: d });
+    tone({ t: 0.01, f: 2900, dur: 0.18, gain: 0.05, dest: d });
+  },
+  bounce() {
+    if (!ctx) return;
+    const d = out(0.8, 0, 0.3);
+    noise({ type: 'bandpass', f: 1800, q: 3, dur: 0.03, gain: 0.15, dest: d });
+    tone({ f: jitter(1250), dur: 0.08, gain: 0.04, dest: d });
+  },
+  death() { if (!ctx) return; const d = out(1, 0, 0.5); thud(d, 0.7, 70); thud(d, 0.35, 60); },
+  error() { if (!ctx) return; thud(out(0.8, 0, 0), 0.3, 110); },
 };
+
+// ---------------------------------------------------------------- ambience
+function startAmbience() {
+  const bus = ctx.createGain();
+  bus.gain.value = 0;
+  bus.connect(master);
+  // wind: slow, soft brown noise
+  const ws = ctx.createBufferSource();
+  ws.buffer = brown; ws.loop = true;
+  const wl = ctx.createBiquadFilter(); wl.type = 'lowpass'; wl.frequency.value = 420;
+  const wg = ctx.createGain(); wg.gain.value = 0.05;
+  const lfo = ctx.createOscillator(); lfo.frequency.value = 0.06;
+  const lg = ctx.createGain(); lg.gain.value = 0.03;
+  lfo.connect(lg).connect(wg.gain);
+  ws.connect(wl).connect(wg).connect(bus);
+  ws.start(); lfo.start();
+  amb = { bus, wind: wg, tod: 'sunset', indoor: false, timer: null };
+  amb.timer = setInterval(ambienceTick, 450);
+}
+function ambienceTick() {
+  if (!ctx || !amb || ctx.state !== 'running') return;
+  const outdoorMul = amb.indoor ? 0.35 : 1;
+  if (amb.tod === 'midnight' || amb.tod === 'sunset') {
+    // crickets: short trilled chirps around 4.5 kHz
+    if (Math.random() < (amb.tod === 'midnight' ? 0.9 : 0.35)) {
+      const d = out(0.5 * outdoorMul, 0, 0.4);
+      const f = 4200 + Math.random() * 700, t = Math.random() * 0.3;
+      for (let k = 0; k < 3; k++) tone({ t: t + k * 0.055, f, dur: 0.035, gain: 0.012, attack: 0.005, dest: d });
+    }
+  }
+  if (amb.tod === 'day' || amb.tod === 'sunset') {
+    // birds: quick chirps and short warbles
+    if (Math.random() < (amb.tod === 'day' ? 0.22 : 0.06)) {
+      const d = out(0.5 * outdoorMul, 0, 0.5);
+      const base = 2400 + Math.random() * 1600, n = 1 + Math.floor(Math.random() * 4), t = Math.random() * 0.3;
+      for (let k = 0; k < n; k++) tone({ t: t + k * 0.11, f: base * (1 + Math.random() * 0.3), f2: base * (0.7 + Math.random() * 0.6), dur: 0.08, gain: 0.014, attack: 0.01, dest: d });
+    }
+  }
+}
+/** Call often: time of day + whether the listener is indoors. */
+export function setAmbience(tod, indoor, on = true) {
+  if (!ctx || !amb) return;
+  amb.tod = tod; amb.indoor = indoor;
+  const target = on ? (indoor ? 0.45 : 1) * (tod === 'day' ? 1.2 : 1) : 0;
+  amb.bus.gain.setTargetAtTime(target, ctx.currentTime, 0.6);
+}

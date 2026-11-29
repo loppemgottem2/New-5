@@ -32,14 +32,20 @@ traffic. For play over the internet, deploy it to any Node host that supports We
 Desktop testing: WASD to move, drag the mouse to look, wheel to zoom, F to attack, E to interact,
 Space to jump, 1-5 for hotbar slots, B for the backpack.
 
+### Combat
+
+Every limb has its own hitbox, and so does every weapon: your swing has to actually connect. Head hits
+do more damage. Every hit staggers an intruder for a moment, and heavy weapons (shovel, bat, golf club,
+frying pan) can knock them over; they get back up after a few seconds. Dead bodies ragdoll, yours too.
+
 ### Rounds and houses
 
 Every round you come home to one of these premade houses, picked at random:
 
 - **Small house**: dirty, cramped hallway, 7 small rooms
 - **Medium house**: the original layout (living room, kitchen, hallway, two bedrooms, bathroom, storage room)
-- **Luxury mansion**: big, bright and two stories: 9 rooms downstairs (grand foyer, dining room, office,
-  walk-in closet...) and 7 upstairs (game room, bedrooms, lounge, storage attic), connected by a staircase
+- **Luxury mansion**: three stories joined by a spiral staircase, with candles, chandeliers, red carpets
+  and antiques (parlor with fireplace, dining hall, library, master suite, ballroom with piano, study, attic)
 - **Duplex apartment**: a two-story building where your apartment is either upstairs (outside stairs)
   or downstairs; the other apartment is empty and locked
 

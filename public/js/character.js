@@ -7,8 +7,8 @@ export const LOOK_OPTIONS = {
   body: [['m', 'Masc'], ['f', 'Fem']],
   skin: ['#f6d7c3', '#eec1a0', '#e0ac85', '#c68a5e', '#a5694a', '#7b4a32', '#55321f', '#3b2216'],
   hair: [['bald', 'Bald'], ['buzz', 'Buzz'], ['short', 'Short'], ['messy', 'Messy'], ['spiky', 'Spiky'], ['long', 'Long'],
-    ['ponytail', 'Ponytail'], ['bun', 'Bun'], ['curly', 'Curly'], ['afro', 'Afro'], ['wild', 'Crazy']],
-  hairColor: ['#151210', '#3a2618', '#6b4426', '#a8743a', '#e0c06e', '#b5442a', '#d8d8d8', '#7b3fa0', '#2c6fb5'],
+    ['ponytail', 'Ponytail'], ['bun', 'Bun'], ['curly', 'Curly'], ['afro', 'Afro'], ['wild', 'Crazy'], ['wildlong', 'Crazy Long']],
+  hairColor: ['#151210', '#3a2618', '#6b4426', '#a8743a', '#e0c06e', '#b5442a', '#d8d8d8', '#7b3fa0', '#2c6fb5', '#e05a9a', '#3aa060', '#f2f2f2'],
   eyes: [['round', 'Round'], ['narrow', 'Narrow'], ['big', 'Big'], ['sleepy', 'Sleepy']],
   eyeColor: ['#3a2414', '#5c8a3a', '#3a6fb0', '#7a7a7a', '#121212'],
   brows: [['normal', 'Normal'], ['angry', 'Angry'], ['sad', 'Worried'], ['raised', 'Raised'], ['thick', 'Thick']],
@@ -377,6 +377,29 @@ export function buildHumanoid(lookIn = {}) {
       for (let i = 0; i < 5; i++) mesh(sph(0.04, 8, 6), hm, head, (r() - 0.5) * 0.2, 0.2 + r() * 0.05, -0.02 - r() * 0.08).scale.set(1.2, 0.8, 1);
       break;
     }
+    case 'wildlong': {
+      hairCap(0.122, -0.2);
+      let seed = (look.hairSeed || 11) + 3;
+      const r = () => { const x = Math.sin(seed++ * 12.9898) * 43758.5453; return x - Math.floor(x); };
+      const back = mesh(cap(0.115, 0.2), hm, head, 0, 0.0, -0.065);
+      back.scale.set(1.25, 1.05, 0.62);
+      for (const s2 of [1, -1]) {
+        const side = mesh(cap(0.04, 0.2), hm, head, s2 * 0.1, 0.02, 0.0);
+        side.scale.set(0.9, 1, 1.5);
+        side.rotation.z = s2 * 0.12;
+      }
+      for (let i = 0; i < 14; i++) {
+        const a = r() * Math.PI * 2, el = -0.4 + r() * 1.6;
+        const dx = Math.sin(a) * Math.cos(el), dy = Math.sin(el), dz = Math.cos(a) * Math.cos(el);
+        if (dz > 0.5 && dy < 0.6) continue;
+        const len = 0.07 + r() * 0.1;
+        const c = mesh(cone(0.028 + r() * 0.02, len), hm, head, dx * 0.12, 0.1 + dy * 0.12, dz * 0.12 - 0.02);
+        c.lookAt(c.position.x + dx, c.position.y + dy, c.position.z + dz);
+        c.rotateX(Math.PI / 2);
+        c.position.addScaledVector(new THREE.Vector3(dx, dy, dz), len * 0.4);
+      }
+      break;
+    }
     case 'balding': {
       const ring = mesh(torus(0.1, 0.034, Math.PI * 1.15), hm, head, 0, 0.105, -0.004);
       ring.rotation.set(-Math.PI / 2, 0, -Math.PI * 0.075);
@@ -557,6 +580,7 @@ export function startAction(rig, action) {
  */
 export function animateRig(rig, dt) {
   const a = rig.anim;
+  if (rig.rag && rig.rag.active) return; // physics drives the body
   const old = rig.look.age === 'old';
   const L = rig.legs, A = rig.arms;
   const k = 14;
@@ -608,7 +632,16 @@ export function animateRig(rig, dt) {
     lsx = fpBase + sw * amp * 0.1; lex = -0.5; lsz = 0.1;
     if (!a.hold) { rsx = fpBase - sw * amp * 0.1; rex = -0.5; rsz = -0.1; }
   }
-  if (rig.held && rig.heldType !== 'hatchet') rig.held.rotation.x = a.fp ? Math.PI / 2 + 1.25 : Math.PI / 2;
+  if (rig.held) {
+    // held upright normally; during a swing the weapon swings out in line with the arm so it reaches forward
+    let rx = a.fp ? Math.PI / 2 + 1.25 : Math.PI / 2;
+    if (a.action === 'swing' || a.action === 'axe') {
+      const p = a.actionP;
+      const k = p < 0.25 ? p / 0.25 : p < 0.72 ? 1 : Math.max(0, 1 - (p - 0.72) / 0.28);
+      rx += (2.75 - rx) * k;
+    }
+    rig.held.rotation.x = rx;
+  }
   if (a.carry) {
     // arms up, a little wider, back straight so the furniture rests in the hands
     lsx = rsx = -2.95; lex = rex = -0.25; lsz = 0.32; rsz = -0.32;

@@ -622,6 +622,9 @@ export class World {
     this.stairs = [];
     this.hole = null;
     this.doorDefs = [];
+    this.spiral = null;
+    this.wardN = 0;
+    this.flameMat = null;
   }
 
   buildHouse(spec) {
@@ -646,8 +649,8 @@ export class World {
       this.unitBase = floor * FLOOR_H;
       Object.assign(HOUSE, {
         x0: L.x0, x1: L.x1, z0: L.z0, z1: L.z1, wallH: L.wallH, kind: this.houseSpec.kind, floor, duplex,
-        top: duplex ? FLOOR_H + L.wallH : L.upper ? L.upper.base + L.upper.wallH : L.wallH,
-        stories: L.upper ? 2 : duplex ? 2 : 1,
+        top: duplex ? FLOOR_H + L.wallH : L.uppers ? L.uppers[L.uppers.length - 1].base + L.wallH : L.wallH,
+        stories: L.uppers ? L.uppers.length + 1 : duplex ? 2 : 1,
         name: duplex ? (floor ? 'Duplex apartment (upstairs)' : 'Duplex apartment (downstairs)') : L.name,
       });
       this.hroot = new THREE.Group();
@@ -664,25 +667,26 @@ export class World {
       // ---- your unit (furnished)
       this.cur = this.uroot; this.yb = this.unitBase; this.unitBuild = true;
       this.levels = [{ base: this.unitBase, wallH: L.wallH }];
-      this.hole = L.upper ? L.upper.hole : null;
-      this.buildUnit(L, true, duplex && floor === 0, 0, !!L.upper);
+      this.hole = L.hole || null;
+      this.buildUnit({ ...L, slabTo: L.uppers ? L.uppers[0].base : 0 }, true, duplex && floor === 0, 0, !!L.uppers);
       L.furnish(this);
       this.buildDoors(L.doors);
-      if (L.upper) {
-        // second story (mansion)
-        const U = L.upper;
+      const ups = L.uppers || [];
+      ups.forEach((U, k) => {
+        // more stories (mansion)
         const ug = new THREE.Group();
         ug.position.y = U.base;
         this.uroot.add(ug);
         this.hroot.updateMatrixWorld(true);
         this.cur = ug; this.yb = U.base;
         this.levels.push({ base: U.base, wallH: U.wallH });
-        this.buildUnit({ ...L, ...U, x0: L.x0, x1: L.x1, z0: L.z0, z1: L.z1 }, true, false, 1, true);
+        const next = ups[k + 1];
+        this.buildUnit({ ...L, ...U, x0: L.x0, x1: L.x1, z0: L.z0, z1: L.z1, uppers: next ? [next] : null, slabTo: next ? next.base - U.base : 0 }, true, false, k + 1, true);
         U.furnish(this);
         this.buildDoors(U.doors);
-        this.cur = this.uroot; this.yb = this.unitBase;
-        this.buildInteriorStairs(U);
-      }
+      });
+      this.cur = this.uroot; this.yb = this.unitBase;
+      if (L.spiral) this.buildSpiral(L.spiral, this.levels);
       this.buildLights(L);
       // ---- the empty unit of a duplex
       this.unitBuild = false; this.yb = 0;
@@ -714,7 +718,7 @@ export class World {
     this.navs = this.levels.map((lv, i) => {
       const yb = lv.base;
       const navRects = this.rects.filter((r) => !r.door && !r.noNav && r.h > yb + 0.3 && r.y0 < yb + 1.7 && r.x1 > -17 && r.x0 < 17 && r.z1 > -34 && r.z0 < -3);
-      if (i > 0 && this.hole) navRects.push(this.hole); // don't walk into the stairwell
+      if ((i > 0 || this.spiral) && this.hole) navRects.push(this.hole); // stairwell: AI follows the stair path instead
       return new NavGrid({ x0: -16.5, x1: 16.5, z0: -32.5, z1: -3.5 }, 0.25, navRects, 0.28);
     });
     this.nav = this.navs[0];
@@ -754,7 +758,7 @@ export class World {
     };
     for (const rd of L.rooms) {
       const [id, name, x0, x1, z0, z1, fl, sw, hide] = rd;
-      if (primary) this.rooms.push({ id, name, rect: { x0, x1, z0, z1 }, floor: fl, switchPos: sw, hide, windows: 0, on: false, level, base: this.yb });
+      if (primary) this.rooms.push({ id, name, rect: { x0, x1, z0, z1 }, floor: fl, switchPos: sw, hide, windows: 0, on: false, level, base: this.yb, fixedSwitch: !!rd[9] });
       // upstairs floors leave a gap for the stairwell
       const pieces = level > 0 && this.hole ? cutRect({ x0, x1, z0, z1 }, this.hole) : [{ x0, x1, z0, z1 }];
       for (const r of pieces) {
@@ -769,17 +773,89 @@ export class World {
     // ceiling (a thicker slab between the two floors of a duplex)
     const W = L.x1 - L.x0, D = L.z1 - L.z0, cx = (L.x0 + L.x1) / 2, cz = (L.z0 + L.z1) / 2;
     const ceilM = M(L.dirty ? '#cfc6b2' : '#efece6', { rough: 1 });
-    if (L.upper && level === 0) {
-      // floor between the mansion's stories, with the stairwell cut out
-      const th = L.upper.base - L.wallH;
+    if (L.slabTo) {
+      // floor between stories, with the stairwell cut out
+      const th = L.slabTo - L.wallH;
       for (const r of cutRect({ x0: L.x0 - 0.15, x1: L.x1 + 0.15, z0: L.z0 - 0.15, z1: L.z1 + 0.15 }, this.hole)) {
         this.box(r.x1 - r.x0, th, r.z1 - r.z0, ceilM, (r.x0 + r.x1) / 2, L.wallH + th / 2, (r.z0 + r.z1) / 2);
-        this.addRectAbs(r.x0, r.z0, r.x1, r.z1, this.yb + L.wallH, this.yb + L.upper.base, { noNav: true });
+        this.addRectAbs(r.x0, r.z0, r.x1, r.z1, this.yb + L.wallH, this.yb + L.slabTo, { noNav: true });
       }
       return;
     }
     const th = slabAbove ? FLOOR_H - L.wallH : 0.1;
     this.box(W + 0.3, th, D + 0.3, ceilM, cx, L.wallH + th / 2, cz);
+  }
+
+  /** Spiral staircase through every story: one full turn per floor around a center column. */
+  buildSpiral(S, levels) {
+    const { cx, cz, R, r0 } = S;
+    const steps = S.steps || 16, H = levels[1].base - levels[0].base;
+    const flights = levels.length - 1;
+    this.spiral = { cx, cz, R, r0, steps, H, bases: levels.map((l) => l.base), flights, t0: 0 };
+    const wood = M('#6b3a22', { rough: 0.5 });
+    const carpet = M('#8a1a1a', { rough: 1 });
+    const brass = M('#c9a64a', { metal: 0.8, rough: 0.3 });
+    const top = levels[levels.length - 1].base;
+    const col = this.mesh(new THREE.CylinderGeometry(r0, r0, top + 0.05, 16), M('#e8dcc4', { rough: 0.4 }), cx, top / 2, cz, this.uroot);
+    col.castShadow = true;
+    this.addRectAbs(cx - r0 * 0.9, cz - r0 * 0.9, cx + r0 * 0.9, cz + r0 * 0.9, 0, top + 1.2, { noNav: true });
+    const da = (Math.PI * 2) / steps, rm = (R + r0) / 2, depth = rm * da * 1.12;
+    for (let f = 0; f < flights; f++) {
+      for (let k = 0; k < steps; k++) {
+        const a = (k + 0.5) * da, h = levels[f].base + (k + 1) * (H / steps);
+        const sx = cx + Math.cos(a) * rm, sz = cz + Math.sin(a) * rm;
+        const st = this.mesh(boxGeo(R - r0, 0.07, depth), wood, sx, h - 0.035, sz, this.uroot);
+        st.rotation.y = -a;
+        const rugM = this.mesh(boxGeo(R - r0 - 0.15, 0.012, depth * 0.8), carpet, sx, h + 0.006, sz, this.uroot);
+        rugM.rotation.y = -a; rugM.castShadow = false;
+        // outer baluster + rail piece
+        const ox = cx + Math.cos(a) * (R - 0.04), oz = cz + Math.sin(a) * (R - 0.04);
+        this.mesh(boxGeo(0.03, 0.95, 0.03), brass, ox, h + 0.47, oz, this.uroot).castShadow = false;
+        const rl = this.mesh(boxGeo(0.05, 0.05, R * da * 1.1), wood, ox, h + 0.97, oz, this.uroot);
+        rl.rotation.y = -a; rl.rotation.x = Math.atan2(H / steps, R * da);
+      }
+      // the AI's route up this flight: in from the east, around the column, out east one floor up
+      const path = [{ x: cx + R + 0.4, z: cz - 0.05 }];
+      for (let k = 1; k <= 11; k++) { const a = (k / 12) * Math.PI * 2; path.push({ x: cx + Math.cos(a) * rm, z: cz + Math.sin(a) * rm }); }
+      path.push({ x: cx + rm, z: cz - 0.25 }, { x: cx + R + 0.45, z: cz - 0.15 });
+      this.stairs.push({ from: f, to: f + 1, path });
+    }
+    // railings around the stairwell on the upper floors, open on the east side
+    const h0 = this.hole;
+    for (let f = 1; f < levels.length; f++) {
+      const b = levels[f].base;
+      const segs = [
+        [h0.x0, h0.z0, h0.x1, h0.z0], [h0.x0, h0.z1, h0.x1, h0.z1], [h0.x0, h0.z0, h0.x0, h0.z1],
+        [h0.x1, h0.z0, h0.x1, cz - 0.45], [h0.x1, cz + 0.32, h0.x1, h0.z1],
+      ];
+      for (const [x0, z0, x1, z1] of segs) {
+        const len = Math.hypot(x1 - x0, z1 - z0), along = Math.abs(z1 - z0) < 0.01;
+        this.mesh(boxGeo(along ? len : 0.06, 0.06, along ? 0.06 : len), wood, (x0 + x1) / 2, b + 1.0, (z0 + z1) / 2, this.uroot);
+        for (let t = 0.15; t < len; t += 0.4) this.mesh(boxGeo(0.03, 1.0, 0.03), brass, x0 + ((x1 - x0) * t) / len, b + 0.5, z0 + ((z1 - z0) * t) / len, this.uroot).castShadow = false;
+        this.addRectAbs(Math.min(x0, x1) - 0.04, Math.min(z0, z1) - 0.04, Math.max(x0, x1) + 0.04, Math.max(z0, z1) + 0.04, b, b + 1.1, { noNav: true });
+      }
+    }
+  }
+
+  /** Candidate step heights of the spiral at (x, z), or null when not on it. */
+  spiralHeights(x, z) {
+    const S = this.spiral;
+    if (!S) return null;
+    const dx = x - S.cx, dz = z - S.cz, r = Math.hypot(dx, dz);
+    if (r < S.r0 || r > S.R) return null;
+    let a = Math.atan2(dz, dx);
+    if (a < 0) a += Math.PI * 2;
+    const k = Math.floor((a / (Math.PI * 2)) * S.steps) + 1;
+    const out = [];
+    for (let f = 0; f < S.flights; f++) out.push(S.bases[f] + k * (S.H / S.steps));
+    return out;
+  }
+  /** Is (x, z) blocked by spiral steps for someone with feet at feetY? */
+  spiralBlocks(x, z, feetY) {
+    const hs = this.spiralHeights(x, z);
+    if (!hs) return false;
+    for (const h of hs) if (h > feetY + 0.36 && h - 0.3 < feetY + 1.7) return true;
+    return false;
   }
 
   /** Straight staircase inside the mansion foyer. */
@@ -987,6 +1063,7 @@ export class World {
 
   /** Put the switch next to the room's door on the latch side, where the open door doesn't cover it. */
   placeSwitch(room) {
+    if (room.fixedSwitch) return room.switchPos;
     const R = room.rect, eps = 0.02;
     const doors = this.doorDefs.filter((d) => Math.abs(d.base - room.base) < 0.5 && (d.axis === 'z'
       ? (Math.abs(d.c - R.x0) < eps || Math.abs(d.c - R.x1) < eps) && d.a0 >= R.z0 - eps && d.a1 <= R.z1 + eps
@@ -1044,6 +1121,97 @@ export class World {
     }
   }
 
+  // ---------------- luxury decor
+  flame() {
+    if (!this.flameMat) this.flameMat = new THREE.MeshStandardMaterial({ color: '#ffd27a', emissive: '#ff9a2a', emissiveIntensity: 2.2, roughness: 1 });
+    return this.flameMat;
+  }
+  candle(x, y, z, h = 0.16, parent = this.cur) {
+    this.mesh(new THREE.CylinderGeometry(0.016, 0.018, h, 8), M('#f4ecd8', { rough: 0.8 }), x, y + h / 2, z, parent).castShadow = false;
+    const f = this.mesh(new THREE.ConeGeometry(0.01, 0.035, 6), this.flame(), x, y + h + 0.018, z, parent, false);
+    f.castShadow = false;
+  }
+  candelabra(x, z, y = 0) {
+    const brass = M('#c9a64a', { metal: 0.8, rough: 0.3 });
+    if (y === 0) { // floor stand
+      this.mesh(new THREE.CylinderGeometry(0.03, 0.14, 1.2, 10), brass, x, 0.6, z);
+      y = 1.2;
+      this.addRect(x - 0.15, z - 0.15, x + 0.15, z + 0.15, 1.3);
+    }
+    this.box(0.36, 0.025, 0.025, brass, x, y + 0.02, z);
+    for (const dx of [-0.16, 0, 0.16]) this.candle(x + dx, y + 0.03, z, dx === 0 ? 0.2 : 0.15);
+  }
+  grandfatherClock(x, z, rot) {
+    const g = this.group(x, z, rot);
+    const wood = M('#4a2414', { rough: 0.5 }), brass = M('#c9a64a', { metal: 0.8, rough: 0.3 });
+    this.box(0.5, 2.1, 0.32, wood, 0, 1.05, 0, g);
+    this.box(0.56, 0.12, 0.36, wood, 0, 2.15, 0, g);
+    const face = this.mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.02, 20), M('#f4ecd8', { rough: 0.6 }), 0, 1.8, 0.165, g);
+    face.rotation.x = Math.PI / 2;
+    this.box(0.02, 0.5, 0.012, brass, 0, 1.15, 0.165, g);
+    this.mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.012, 14), brass, 0, 0.9, 0.165, g).rotation.x = Math.PI / 2;
+    this.solid(g);
+  }
+  chandelier(x, z, y) {
+    const brass = M('#c9a64a', { metal: 0.8, rough: 0.3 }), crystal = M('#f8fbff', { emissive: '#fff3d0', ei: 0.4, rough: 0.05 });
+    this.box(0.02, 0.5, 0.02, brass, x, y - 0.25, z).castShadow = false;
+    const ring = this.mesh(new THREE.TorusGeometry(0.35, 0.025, 6, 20), brass, x, y - 0.5, z);
+    ring.rotation.x = Math.PI / 2; ring.castShadow = false;
+    for (let k = 0; k < 8; k++) {
+      const a = (k / 8) * Math.PI * 2;
+      this.mesh(new THREE.OctahedronGeometry(0.035), crystal, x + Math.cos(a) * 0.35, y - 0.6, z + Math.sin(a) * 0.35).castShadow = false;
+      this.candle(x + Math.cos(a) * 0.35, y - 0.5, z + Math.sin(a) * 0.35, 0.09);
+    }
+  }
+  fireplace(x, z, rot) {
+    const g = this.group(x, z, rot);
+    const stone = M('#d8cfc0', { rough: 0.8 }), dark = M('#1a1412', { rough: 1 });
+    this.box(1.6, 1.2, 0.45, stone, 0, 0.6, 0, g);
+    this.box(1.8, 0.1, 0.55, M('#4a2414', { rough: 0.5 }), 0, 1.25, 0.02, g);
+    this.box(0.9, 0.75, 0.05, dark, 0, 0.42, 0.21, g);
+    const fire = this.mesh(new THREE.ConeGeometry(0.18, 0.35, 8), this.flame(), 0, 0.25, 0.12, g, false);
+    fire.castShadow = false;
+    for (const dx of [-0.6, 0.6]) this.candle(dx, 1.3, 0.05, 0.18, g);
+    this.solid(g);
+  }
+  pedestalVase(x, z) {
+    this.mesh(new THREE.CylinderGeometry(0.16, 0.2, 0.95, 12), M('#efe9de', { rough: 0.4 }), x, 0.475, z);
+    const v = this.mesh(new THREE.SphereGeometry(0.16, 14, 10), M('#2a4a8a', { rough: 0.2 }), x, 1.12, z);
+    v.scale.set(1, 1.3, 1);
+    this.mesh(new THREE.CylinderGeometry(0.06, 0.09, 0.12, 12), M('#2a4a8a', { rough: 0.2 }), x, 1.38, z);
+    this.addRect(x - 0.2, z - 0.2, x + 0.2, z + 0.2, 1.45);
+  }
+  armor(x, z, rot) {
+    const g = this.group(x, z, rot);
+    const steel = M('#9aa2aa', { metal: 0.9, rough: 0.3 });
+    this.box(0.5, 0.06, 0.4, M('#3a2a1a'), 0, 0.03, 0, g);
+    for (const s of [1, -1]) this.box(0.1, 0.85, 0.12, steel, s * 0.09, 0.48, 0, g);
+    this.box(0.36, 0.55, 0.22, steel, 0, 1.18, 0, g);
+    this.mesh(new THREE.SphereGeometry(0.12, 12, 10), steel, 0, 1.6, 0, g);
+    this.box(0.1, 0.02, 0.05, M('#111111'), 0, 1.62, 0.1, g);
+    for (const s of [1, -1]) this.box(0.08, 0.5, 0.1, steel, s * 0.24, 1.15, 0, g);
+    this.box(0.02, 1.4, 0.02, steel, 0.3, 0.9, 0.08, g);
+    this.solid(g);
+  }
+  piano(x, z, rot) {
+    const g = this.group(x, z, rot);
+    const black = M('#0e0e10', { rough: 0.15, metal: 0.2 });
+    this.box(1.5, 0.35, 1.7, black, 0, 0.85, 0, g);
+    for (const [lx, lz] of [[-0.65, 0.7], [0.65, 0.7], [0, -0.75]]) this.box(0.1, 0.7, 0.1, black, lx, 0.35, lz, g);
+    this.box(1.3, 0.04, 0.16, M('#f4f2ec', { rough: 0.3 }), 0, 0.98, 0.92, g);
+    for (let k = 0; k < 9; k++) this.box(0.025, 0.02, 0.09, black, -0.6 + k * 0.15, 1.005, 0.89, g).castShadow = false;
+    this.box(1.5, 0.03, 1.1, black, 0, 1.32, -0.25, g).rotation.x = -0.6;
+    this.solid(g);
+  }
+  canopyBed(x, z, rot, w, l, color) {
+    this.bed(x, z, rot, w, l, color, '#f4ead8');
+    const g = this.group(x, z, rot);
+    const wood = M('#4a2414', { rough: 0.5 }), cloth = M(color, { rough: 1, transparent: true, opacity: 0.75, side: THREE.DoubleSide });
+    for (const [px, pz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) this.box(0.07, 2.2, 0.07, wood, px * (w / 2 + 0.02), 1.1, pz * (l / 2 - 0.02), g);
+    this.box(w + 0.12, 0.08, l, wood, 0, 2.2, 0, g);
+    this.box(w + 0.1, 0.5, 0.02, cloth, 0, 1.95, -l / 2, g).castShadow = false;
+  }
+
   // ---------------- reusable fixtures
   kitchenRow(x0, n, zc, sinkIdx, stoveIdx, upper = []) {
     const cab = M(this.layout.dirty ? '#cfc4ad' : '#e9e4d8', { rough: 0.6 });
@@ -1074,10 +1242,7 @@ export class World {
     }
     this.addRect(x0 - 0.3, zc - 0.31, x0 + (n - 1) * 0.6 + 0.3, zc + 0.31, 0.92);
     this.box(n * 0.6, 0.5, 0.02, M('#ffffff', { map: TEX.bathTile, rough: 0.3 }), x0 + (n - 1) * 0.3, 1.17, zc - 0.29).castShadow = false;
-    for (const ux of upper) {
-      this.box(0.58, 0.7, 0.35, cab, ux, 1.85, zc - 0.125);
-      this.box(0.02, 0.12, 0.02, handle, ux + 0.2, 1.62, zc + 0.06);
-    }
+    upper.forEach((ux, k) => this.cabinet(`cab_u${k}`, 'Wall Cabinet', ux, zc - 0.125, 0, 0.58, 0.68, 0.35, cab, handle, true, 1.5, true));
   }
   tub(x, z, rot, len = 2.0) {
     const white = M('#f4f4f2', { rough: 0.25 });
@@ -1286,13 +1451,11 @@ export class World {
     for (const px of pw) this.box(w > 1.2 ? w / 2 - 0.12 : w - 0.2, 0.12, 0.38, M('#fbfaf6', { rough: 1 }), px, 0.58, -l / 2 + 0.3, g);
     this.solid(g);
   }
-  wardrobe(x, z, rot) {
-    const g = this.group(x, z, rot);
-    const w = M('#7a5232', { rough: 0.7 });
-    this.box(1.0, 2.0, 0.58, w, 0, 1.0, 0, g);
-    this.box(0.012, 1.85, 0.012, M('#3a2616'), 0, 1.0, 0.296, g);
-    for (const hx of [-0.06, 0.06]) this.box(0.02, 0.15, 0.03, M('#c9a64a', { metal: 0.7, rough: 0.3 }), hx, 1.05, 0.3, g);
-    this.solid(g);
+  wardrobe(x, z, rot, color = '#7a5232') {
+    this.wardN = (this.wardN || 0) + 1;
+    const it = this.cabinet(`ward_${this.wardN}`, 'Wardrobe', x, z, rot, 1.0, 1.95, 0.58, M(color, { rough: 0.7 }), M('#c9a64a', { metal: 0.7, rough: 0.3 }));
+    this.box(1.04, 0.06, 0.62, M(color, { rough: 0.6 }), 0, 2.0, 0, it.group);
+    this.solid(it.group);
   }
   desk(x, z, rot) {
     const g = this.group(x, z, rot);
@@ -1306,15 +1469,16 @@ export class World {
     this.solid(g);
   }
 
-  cabinet(id, name, x, z, rot, w, h, d, mat, handleMat, container = true) {
+  cabinet(id, name, x, z, rot, w, h, d, mat, handleMat, container = true, y = 0, upper = false) {
     const g = this.group(x, z, rot);
+    g.position.y = y;
     const t = 0.02;
     this.box(t, h, d, mat, -w / 2 + t / 2, h / 2 + 0.02, 0, g);
     this.box(t, h, d, mat, w / 2 - t / 2, h / 2 + 0.02, 0, g);
     this.box(w, h, t, mat, 0, h / 2 + 0.02, -d / 2 + t / 2, g);
     this.box(w, t, d, mat, 0, 0.1, 0, g);
     this.box(w, t, d, mat, 0, h + 0.01, 0, g);
-    this.box(w - 0.04, 0.06, d - 0.06, M('#3b3631'), 0, 0.05, -0.02, g).castShadow = false;
+    if (!upper) this.box(w - 0.04, 0.06, d - 0.06, M('#3b3631'), 0, 0.05, -0.02, g).castShadow = false;
     this.box(w - 0.04, t, d - 0.06, mat, 0, h * 0.55, -0.02, g);
     // door
     const pivot = new THREE.Group();
@@ -1327,7 +1491,7 @@ export class World {
     const inside = new THREE.Vector3(0, 0.14, 0).applyMatrix4(g.matrixWorld);
     const front = new THREE.Vector3(0, h * 0.55, d / 2 + 0.05).applyMatrix4(g.matrixWorld);
     const it = {
-      id, kind: 'cab', name, pos: front, size: 's', open: false, pivot, angle: 0, openAngle: -1.95,
+      id, kind: 'cab', name, pos: front, size: 's', open: false, pivot, angle: 0, openAngle: -1.95, group: g,
       insidePos: [inside.clone(), new THREE.Vector3(0, h * 0.55 + 0.03, 0).applyMatrix4(g.matrixWorld)],
     };
     this.inter.set(id, it);
@@ -1453,6 +1617,13 @@ export class World {
         const c = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.15, 0.55, 14), M('#9aa0a6', { metal: 0.6, rough: 0.35 }));
         c.position.y = 0.275; c.castShadow = true; g.add(c);
         mass = 3; rad = 0.2; h = 0.56;
+        break;
+      }
+      case 'chest': {
+        add(0.75, 0.42, 0.45, M('#5a3018', { rough: 0.6 }), 0, 0.21, 0);
+        add(0.77, 0.08, 0.47, M('#4a2412', { rough: 0.6 }), 0, 0.45, 0);
+        for (const bx of [-0.25, 0.25]) add(0.05, 0.5, 0.48, M('#c9a64a', { metal: 0.7, rough: 0.3 }), bx, 0.25, 0);
+        mass = 9; rad = 0.38; h = 0.5;
         break;
       }
       case 'toybox': {
@@ -1587,8 +1758,11 @@ export class World {
   moveCircle(p, rad, feetY, dx, dz) {
     const steps = Math.max(1, Math.ceil(Math.max(Math.abs(dx), Math.abs(dz)) / (rad * 0.5)));
     for (let i = 0; i < steps; i++) {
+      const ox = p.x, oz = p.z;
       p.x += dx / steps; p.z += dz / steps;
       this.resolveCircle(p, rad, feetY);
+      // spiral steps above you work like a wall
+      if (this.spiral && this.spiralBlocks(p.x, p.z, feetY)) { p.x = ox; p.z = oz; }
     }
   }
   groundAt(x, z, rad, feetY) {
@@ -1597,6 +1771,8 @@ export class World {
       if (!r.active || r.h > feetY + 0.36 || r.h <= g || r.h > 90) continue;
       if (circleOverlapsRect(x, z, rad * 0.6, r)) g = r.h;
     }
+    const hs = this.spiral ? this.spiralHeights(x, z) : null;
+    if (hs) for (const h of hs) if (h <= feetY + 0.36 && h > g) g = h;
     return g;
   }
   /** Line of sight at height (base + yRel), blocked by walls / closed doors / tall furniture. */
@@ -1663,6 +1839,7 @@ export class World {
         if (it.light) it.light.emissiveIntensity = Math.abs(it.angle) > 0.2 ? 1.0 : 0;
       }
     }
+    if (this.flameMat) this.flameMat.emissiveIntensity = 2.2 + Math.sin(performance.now() * 0.013) * 0.35 + Math.sin(performance.now() * 0.031) * 0.2;
     if (this.flashT > 0) {
       this.flashT -= dt;
       this.flash.intensity = Math.max(0, this.flashT / 0.5) * 140;
@@ -1897,231 +2074,228 @@ const SMALL = {
   },
 };
 
+// Luxury mansion: smaller footprint, three stories joined by a spiral staircase in the foyer
+const SP = { cx: -0.6, cz: -19, R: 1.25, r0: 0.2, steps: 16 };
+const HALL_SW = { x: 2.41, z: -19.0, nx: -1, nz: 0 }; // hall switches face the stairs
 const LARGE = {
-  kind: 'large', name: 'Luxury mansion', x0: -13, x1: 13, z0: -28, z1: -12, wallH: 3.2, paint: '#f4f1ea', bright: true, lightMul: 1.4, roof: '#3d4450', siding: '#f2efe8',
+  kind: 'large', name: 'Luxury mansion (3 stories)', x0: -9, x1: 9, z0: -26, z1: -12, wallH: 3.2, paint: '#efe2c6', bright: true, lightMul: 1.3, roof: '#3d2a24', siding: '#f2ece0',
+  spiral: SP,
+  hole: { x0: SP.cx - SP.R - 0.05, x1: SP.cx + SP.R + 0.05, z0: SP.cz - SP.R - 0.05, z1: SP.cz + SP.R + 0.05 },
   rooms: [
-    ['hall', 'Grand Foyer', -2, 2, -28, -12, 'marble', { x: -1.91, z: -12.6, nx: 1, nz: 0 }, [{ x: 1.5, z: -26.6 }, { x: -1.5, z: -26.0 }]],
-    ['living', 'Living Room', -13, -2, -19.5, -12, 'lightWood', { x: -2.09, z: -14.6, nx: -1, nz: 0 }, [{ x: -12.4, z: -12.6 }, { x: -2.6, z: -19.0 }]],
-    ['dining', 'Dining Room', -13, -7.5, -28, -19.5, 'lightWood', { x: -8.6, z: -19.59, nx: 0, nz: -1 }, [{ x: -12.4, z: -20.0 }, { x: -12.4, z: -27.4 }]],
-    ['kitchen', 'Kitchen', -7.5, -2, -28, -19.5, 'marble', { x: -2.09, z: -23.1, nx: -1, nz: 0 }, [{ x: -7.0, z: -20.1 }, { x: -2.5, z: -20.6 }]],
-    ['bed1', 'Master Bedroom', 2, 13, -19, -12, 'carpet', { x: 2.09, z: -14.6, nx: 1, nz: 0 }, [{ x: 12.4, z: -18.4 }, { x: 2.5, z: -18.5 }]],
-    ['bath', 'Master Bath', 2, 7, -23.5, -19, 'bathTile', { x: 2.09, z: -20.35, nx: 1, nz: 0 }, [{ x: 6.4, z: -21.9 }, { x: 2.6, z: -23.0 }]],
-    ['storage', 'Walk-in Closet', 7, 9.5, -23.5, -19, 'carpet', { x: 7.4, z: -19.09, nx: 0, nz: -1 }, [{ x: 8.25, z: -23.0 }, { x: 8.25, z: -22.0 }]],
-    ['office', 'Office', 9.5, 13, -23.5, -19, 'lightWood', { x: 10.4, z: -19.09, nx: 0, nz: -1 }, [{ x: 9.95, z: -23.0 }, { x: 12.4, z: -23.0 }]],
-    ['bed2', 'Guest Bedroom', 2, 13, -28, -23.5, 'carpet2', { x: 2.09, z: -24.85, nx: 1, nz: 0 }, [{ x: 12.4, z: -27.4 }, { x: 2.6, z: -27.4 }]],
+    ['hall', 'Grand Foyer', -2.5, 2.5, -26, -12, 'marble', HALL_SW, [{ x: 2.0, z: -25.4 }, { x: -2.0, z: -25.4 }], true],
+    ['living', 'Parlor', -9, -2.5, -19, -12, 'lightWood', { x: -2.59, z: -13.0, nx: -1, nz: 0 }, [{ x: -8.4, z: -12.6 }, { x: -8.4, z: -18.4 }]],
+    ['dining', 'Dining Hall', -9, -2.5, -26, -19, 'lightWood', { x: -2.59, z: -23.0, nx: -1, nz: 0 }, [{ x: -8.4, z: -25.4 }, { x: -8.4, z: -19.6 }]],
+    ['kitchen', 'Kitchen', 2.5, 9, -26, -19, 'marble', { x: 2.59, z: -23.0, nx: 1, nz: 0 }, [{ x: 8.4, z: -19.6 }, { x: 3.1, z: -19.6 }]],
+    ['office', 'Library', 2.5, 9, -19, -12, 'carpet', { x: 2.59, z: -13.0, nx: 1, nz: 0 }, [{ x: 8.4, z: -18.4 }, { x: 3.2, z: -18.4 }]],
   ],
   walls: [
-    { axis: 'x', c: -12, a0: -13.1, a1: 13.1, ext: 1, open: [win(-12, -9, 0.6, 2.6), win(-6.5, -3.5, 0.6, 2.6), door(-0.8, 0.8), win(3.5, 6.5, 0.6, 2.6), win(8.5, 11.5, 0.6, 2.6)] },
-    { axis: 'x', c: -28, a0: -13.1, a1: 13.1, ext: -1, open: [win(-12.5, -9.5, 0.9, 2.5), win(-6.5, -3.5, 1.1, 2.4), door(-0.5, 0.5), win(4.5, 7.5, 0.9, 2.5), win(9, 12, 0.9, 2.5)] },
-    { axis: 'z', c: -13, a0: -28.1, a1: -11.9, ext: -1, open: [win(-17.5, -14, 0.6, 2.6), win(-26.5, -21, 0.9, 2.5)] },
-    { axis: 'z', c: 13, a0: -28.1, a1: -11.9, ext: 1, open: [win(-17.5, -13.5, 0.6, 2.6), win(-23, -20, 0.9, 2.5), win(-27, -24.5, 0.9, 2.5)] },
-    { axis: 'z', c: -2, a0: -28, a1: -12, open: [door(-16.5, -15), door(-24.5, -23.5)] },
-    { axis: 'z', c: 2, a0: -28, a1: -12, open: [door(-16, -15), door(-21.75, -20.75), door(-26.25, -25.25)] },
-    { axis: 'x', c: -19.5, a0: -13, a1: -2, open: [arch(-11, -9)] },
-    { axis: 'z', c: -7.5, a0: -28, a1: -19.5, open: [arch(-25, -23)] },
-    { axis: 'x', c: -19, a0: 2, a1: 13, open: [door(7.75, 8.75), door(10.8, 11.8)] },
-    { axis: 'x', c: -23.5, a0: 2, a1: 13, open: [] },
-    { axis: 'z', c: 7, a0: -23.5, a1: -19, open: [] },
-    { axis: 'z', c: 9.5, a0: -23.5, a1: -19, open: [] },
+    { axis: 'x', c: -12, a0: -9.1, a1: 9.1, ext: 1, open: [win(-7.5, -4.5, 0.6, 2.6), door(-0.75, 0.75), win(4.5, 7.5, 0.6, 2.6)] },
+    { axis: 'x', c: -26, a0: -9.1, a1: 9.1, ext: -1, open: [win(-7.5, -4.5, 0.9, 2.5), door(-0.5, 0.5), win(4.5, 7.5, 1.1, 2.4)] },
+    { axis: 'z', c: -9, a0: -26.1, a1: -11.9, ext: -1, open: [win(-14.0, -12.6, 0.8, 2.5), win(-24.5, -21)] },
+    { axis: 'z', c: 9, a0: -26.1, a1: -11.9, ext: 1, open: [win(-17.5, -15.5, 0.8, 2.5), win(-24.5, -21, 1.1, 2.4)] },
+    { axis: 'z', c: -2.5, a0: -26, a1: -12, open: [door(-14.6, -13.4), door(-24.6, -23.4)] },
+    { axis: 'z', c: 2.5, a0: -26, a1: -12, open: [door(-14.6, -13.4), door(-24.6, -23.4)] },
+    { axis: 'x', c: -19, a0: -9, a1: -2.5, open: [arch(-8.4, -7.0)] },
+    { axis: 'x', c: -19, a0: 2.5, a1: 9, open: [] },
   ],
   doors: [
-    ['door_front', 'Front Door', 'x', -12, -0.8, 0.8, 1, '#4a2416'],
-    ['door_back', 'Back Door', 'x', -28, -0.5, 0.5, -1, '#ffffff'],
-    ['door_living', 'Living Room Door', 'z', -2, -16.5, -15, -1, '#ffffff'],
-    ['door_kitchen', 'Kitchen Door', 'z', -2, -24.5, -23.5, -1, '#ffffff'],
-    ['door_bed1', 'Master Bedroom Door', 'z', 2, -16, -15, 1, '#ffffff'],
-    ['door_bath', 'Master Bath Door', 'z', 2, -21.75, -20.75, 1, '#ffffff'],
-    ['door_bed2', 'Guest Room Door', 'z', 2, -26.25, -25.25, 1, '#ffffff'],
-    ['door_storage', 'Closet Door', 'x', -19, 7.75, 8.75, 1, '#ffffff'],
-    ['door_office', 'Office Door', 'x', -19, 10.8, 11.8, 1, '#ffffff'],
+    ['door_front', 'Front Door', 'x', -12, -0.75, 0.75, 1, '#3a1a0e'],
+    ['door_back', 'Back Door', 'x', -26, -0.5, 0.5, -1, '#5a2e1a'],
+    ['door_living', 'Parlor Door', 'z', -2.5, -14.6, -13.4, -1, '#5a2e1a'],
+    ['door_dining', 'Dining Hall Door', 'z', -2.5, -24.6, -23.4, -1, '#5a2e1a'],
+    ['door_kitchen', 'Kitchen Door', 'z', 2.5, -24.6, -23.4, 1, '#5a2e1a'],
+    ['door_office', 'Library Door', 'z', 2.5, -14.6, -13.4, 1, '#5a2e1a'],
   ],
-  outside: [['broom', 2.6, 0.17, -10.6, 0.3], ['rake', -6.0, 0, -8.6, 1.1], ['shovel', 14.0, 0, -22.0, -0.6], ['golf', 5.0, 0, -30.0, 0.4], ['bat', -5.0, 0, -29.8, -1.2]],
+  outside: [['broom', 2.6, 0.17, -10.6, 0.3], ['rake', -5.5, 0, -8.6, 1.1], ['shovel', 10.2, 0, -21.0, -0.6], ['golf', 4.0, 0, -28.0, 0.4], ['bat', -4.0, 0, -28.2, -1.2]],
   furnish(w) {
-    // living room
-    w.tvStand(-7.75, -12.3, P, 1.6);
-    w.sofa(-7.75, -18.8, 0, '#e9e1d2');
-    w.sofa(-12.45, -15.8, P / 2, '#e9e1d2');
-    w.coffeeTable(-7.75, -16.2, 0);
-    w.armchair(-3.2, -17.5, -P / 2, '#c9b48a');
-    w.bookshelf(-12.75, -18.8, P / 2);
-    w.rug(-7.75, -16.2, 4.0, 3.0, '#d9cfc0', '#b89c6c');
-    w.throwable('plant', -2.5, -12.5, 0);
-    w.throwable('plant', -12.5, -12.5, 0);
-    w.throwable('lamp', -5.9, -19.0, 0);
-    w.throwable('chair', -4.5, -13.2, P, '#d8c3a0');
-    w.throwable('sidetable', -3.0, -12.55, 0);
-    w.picture(-10.5, -19.425, 0, 1.8, '#4a7aa5');
-    w.picture(-2.075, -18.0, -P / 2, 1.8, '#a57a4a');
-    // dining
-    w.diningTable(-10.25, -23.75, P / 2, 2.4, 1.0);
-    for (const z of [-23.2, -24.3]) {
-      w.throwable('chair', -11.2, z, P / 2, '#d8c3a0');
-      w.throwable('chair', -9.3, z, -P / 2, '#d8c3a0');
-    }
-    w.throwable('chair', -10.25, -25.4, 0, '#d8c3a0');
-    w.throwable('chair', -10.25, -22.1, P, '#d8c3a0');
-    w.dresser(-10.25, -27.68, 0, 1.4);
-    w.throwable('plant', -8.0, -27.5, 0);
-    // kitchen
-    w.kitchenRow(-7.125, 7, -27.62, 3, 5, [-7.125]);
-    w.fridge(-2.6, -27.55);
-    w.island(-4.75, -24.0, 2.4, 1.0);
-    w.throwable('stool', -5.4, -22.95, 0);
-    w.throwable('stool', -4.1, -22.95, 0);
-    w.throwable('trash', -5.0, -19.95, 0);
+    const red = '#8a1a1a', gold = '#d9b779';
     // foyer
-    w.rug(0.5, -15, 2.0, 5, '#7a2e2e', '#d9b779');
-    w.rug(0.8, -25, 1.6, 4, '#7a2e2e', '#d9b779');
-    w.throwable('coatrack', -1.6, -12.6, 0);
-    w.throwable('sidetable', 1.55, -12.6, 0);
-    w.throwable('plant', 1.6, -19.5, 0);
-    w.picture(1.925, -18.0, -P / 2, 1.8, '#5a8a5a');
-    w.throwable('sidetable', 1.55, -27.5, 0);
-    w.picture(-1.925, -25.5, P / 2, 1.8, '#8a5a7a');
-    // master bedroom
-    w.bed(5.0, -17.82, 0, 1.9, 2.2, '#d9c9b0', '#ffffff');
-    w.throwable('nightstand', 3.55, -18.55, 0);
-    w.throwable('nightstand', 6.45, -18.55, 0);
-    w.wardrobe(12.62, -12.85, -P / 2);
-    w.armchair(11.8, -17.6, -P / 2, '#b8c4d4');
-    w.desk(7.5, -12.38, P);
-    w.throwable('chair', 7.5, -13.05, 0, '#e8e2d8');
-    w.throwable('lamp', 12.5, -18.5, 0);
-    w.rug(5.0, -15.3, 3.0, 2.0, '#cfd8e2', '#9aa8b8');
-    // master bath
-    w.tub(5.9, -23.025, 0, 2.0);
-    w.toilet(6.66, -20.1, -P / 2);
-    w.vanity('vanity', 3.6, -19.315, P, 1.2);
-    w.mirror(3.6, -19.075, P);
-    // walk-in closet
-    w.shelves(7.26, -21.8, P / 2, 1.8);
-    w.shelves(9.24, -21.8, -P / 2, 1.8);
-    w.throwable('box', 8.25, -20.6, 0.2);
-    // office
-    w.desk(12.62, -21.5, -P / 2);
-    w.throwable('chair', 12.0, -21.5, P / 2, '#2b2b2e');
-    w.bookshelf(9.75, -22.0, P / 2);
-    w.throwable('plant', 10.2, -19.7, 0);
-    // guest bedroom
-    w.bed(7.0, -26.875, 0, 1.6, 2.1, '#a7c4d9', '#ffffff');
-    w.throwable('nightstand', 5.55, -27.6, 0);
-    w.throwable('nightstand', 8.45, -27.6, 0);
-    w.dresser(12.65, -25.6, -P / 2, 1.2);
-    w.throwable('chair', 3.0, -24.1, P / 2, '#d8c3a0');
-    w.rug(7.0, -24.9, 2.4, 1.2, '#e2d6c4', '#b8a07a');
+    w.rug(0.9, -14.6, 1.5, 4.8, red, gold);
+    w.rug(0.9, -23.3, 1.5, 4.6, red, gold);
+    w.grandfatherClock(2.15, -12.9, -P / 2);
+    w.candelabra(2.15, -16.6);
+    w.pedestalVase(2.15, -22.0);
+    w.candelabra(-2.05, -24.6);
+    w.chandelier(0.9, -15.0, 3.2);
+    w.throwable('coatrack', -2.05, -12.7, 0);
+    w.picture(2.425, -24.2, -P / 2, 1.8, '#7a2a2a');
+    w.picture(-2.425, -16.5, P / 2, 1.8, '#2a4a3a');
+    // parlor
+    w.fireplace(-8.7, -15.6, P / 2);
+    w.armchair(-6.8, -14.6, -P / 2, '#7a1f2a');
+    w.armchair(-6.8, -16.6, -P / 2, '#7a1f2a');
+    w.sofa(-4.8, -18.45, 0, '#7a1f2a');
+    w.coffeeTable(-4.8, -16.7, 0);
+    w.candle(-4.6, 0.445, -16.7, 0.14);
+    w.rug(-5.6, -15.8, 4.2, 3.2, red, gold);
+    w.dresser(-3.3, -12.32, P, 1.0);
+    w.candle(-3.3, 0.9, -12.35, 0.18);
+    w.throwable('lamp', -3.0, -18.5, 0);
+    w.throwable('chair', -3.6, -15.6, -P / 2, '#5a2e1a');
+    w.picture(-5.7, -18.92, 0, 1.9, '#5a3a1a');
+    // dining hall
+    w.diningTable(-5.75, -22.5, 0, 2.6, 1.0);
+    for (const x of [-6.6, -5.75, -4.9]) { w.throwable('chair', x, -21.4, P, '#5a2e1a'); w.throwable('chair', x, -23.6, 0, '#5a2e1a'); }
+    w.candelabra(-5.75, -22.5, 0.77);
+    w.dresser(-5.75, -25.67, 0, 1.6);
+    w.candle(-6.3, 0.9, -25.67); w.candle(-5.2, 0.9, -25.67);
+    w.rug(-5.75, -22.5, 3.6, 2.4, red, gold);
+    w.wardrobe(-3.0, -25.6, 0, '#4a2414');
+    w.chandelier(-5.75, -22.5, 3.2);
+    // kitchen
+    w.kitchenRow(3.0, 9, -25.62, 3, 5, [3.0, 3.6, 8.4 - 0.6]);
+    w.fridge(8.5, -25.55);
+    w.island(5.75, -22.4, 2.4, 1.0);
+    w.throwable('stool', 5.1, -21.3, 0);
+    w.throwable('stool', 6.4, -21.3, 0);
+    w.throwable('trash', 8.5, -21.0, 0);
+    w.candle(5.75, 0.92, -22.4, 0.14);
+    // library
+    w.bookshelf(8.75, -18.3, -P / 2);
+    w.bookshelf(8.75, -13.0, -P / 2);
+    w.bookshelf(8.75, -14.05, -P / 2);
+    w.desk(5.75, -12.38, P);
+    w.throwable('chair', 5.75, -13.05, 0, '#3a1a0e');
+    w.armchair(3.6, -18.2, 0, '#2a4a3a');
+    w.throwable('chest', 6.6, -18.4, 0);
+    w.candle(5.4, 0.76, -12.4, 0.15);
+    w.rug(5.75, -15.6, 3.0, 2.2, red, gold);
     const S = (x, y, z, r) => w.spot2(x, y, z, r);
-    S(-7.75, 0.475, -16.2, 'living'); S(-4.0, 0.03, -15.0, 'living'); S(-7.0, 0.535, -12.3, 'living');
-    S(-10.25, 0.775, -23.2, 'dining'); S(-8.5, 0.03, -21.0, 'dining');
-    S(-4.75, 0.95, -24.0, 'kitchen'); S(-6.8, 0.94, -27.62, 'kitchen'); S(-3.0, 0.03, -21.5, 'kitchen');
-    S(5.6, 0.58, -17.3, 'bed1'); S(7.8, 0.79, -12.38, 'bed1'); S(10.0, 0.03, -15.5, 'bed1');
-    S(4.0, 0.03, -21.5, 'bath'); S(5.9, 0.17, -23.0, 'bath');
-    S(8.25, 0.03, -21.5, 'storage');
-    S(12.6, 0.79, -21.0, 'office'); S(10.6, 0.03, -21.0, 'office');
-    S(7.4, 0.58, -26.3, 'bed2'); S(4.0, 0.03, -25.0, 'bed2');
-    S(0.8, 0.03, -22.0, 'hall');
+    S(-4.8, 0.475, -16.5, 'living'); S(-4.0, 0.03, -14.2, 'living'); S(-3.3, 0.93, -12.3, 'living');
+    S(-5.75, 0.775, -22.2, 'dining'); S(-8.0, 0.03, -21.0, 'dining');
+    S(5.75, 0.95, -22.4, 'kitchen'); S(3.4, 0.94, -25.62, 'kitchen'); S(7.0, 0.03, -20.4, 'kitchen');
+    S(6.0, 0.79, -12.38, 'office'); S(4.5, 0.03, -15.5, 'office');
+    S(1.6, 0.03, -21.0, 'hall');
   },
-};
-
-// the mansion's second story, reached by the staircase in the foyer
-LARGE.upper = {
-  base: 3.4, wallH: 3.2,
-  hole: { x0: -1.95, x1: -0.6, z0: -22.6, z1: -17.5 },
-  stair: { x0: -1.95, x1: -0.6, z0: -17.5, z1: -22.6, steps: 17 },
-  rooms: [
-    ['hall2', 'Upstairs Hall', -2, 2, -28, -12, 'marble', { x: 1.91, z: -12.6, nx: -1, nz: 0 }, [{ x: 1.5, z: -27.4 }, { x: 1.5, z: -13.0 }]],
-    ['game', 'Game Room', -13, -2, -19.5, -12, 'carpet', { x: -2.09, z: -15.1, nx: -1, nz: 0 }, [{ x: -12.4, z: -19.0 }, { x: -12.4, z: -12.6 }]],
-    ['bed3', 'Upstairs Bedroom', -13, -2, -28, -19.5, 'carpet2', { x: -2.09, z: -24.1, nx: -1, nz: 0 }, [{ x: -12.4, z: -27.4 }, { x: -12.4, z: -20.1 }]],
-    ['bed4', 'Teen Bedroom', 2, 13, -19, -12, 'lightWood', { x: 2.09, z: -14.6, nx: 1, nz: 0 }, [{ x: 12.4, z: -18.4 }, { x: 2.6, z: -18.4 }]],
-    ['bath2', 'Upstairs Bath', 2, 7, -23.5, -19, 'bathTile', { x: 2.09, z: -20.35, nx: 1, nz: 0 }, [{ x: 6.4, z: -22.9 }, { x: 2.6, z: -23.0 }]],
-    ['attic', 'Storage Attic', 7, 13, -23.5, -19, 'concrete', { x: 9.1, z: -19.09, nx: 0, nz: -1 }, [{ x: 12.0, z: -23.0 }, { x: 7.6, z: -23.0 }]],
-    ['lounge', 'Lounge', 2, 13, -28, -23.5, 'lightWood', { x: 2.09, z: -24.85, nx: 1, nz: 0 }, [{ x: 12.4, z: -27.4 }, { x: 11.0, z: -24.1 }]],
-  ],
-  walls: [
-    { axis: 'x', c: -12, a0: -13.1, a1: 13.1, ext: 1, open: [win(-12, -9, 0.9, 2.5), win(-6.5, -3.5, 0.9, 2.5), win(-1.2, 1.2, 0.9, 2.5), win(3.5, 6.5, 0.9, 2.5), win(8.5, 11.5, 0.9, 2.5)] },
-    { axis: 'x', c: -28, a0: -13.1, a1: 13.1, ext: -1, open: [win(-11.5, -8.5), win(-5.5, -3.5), win(-1, 1), win(4.5, 7.5), win(9, 12)] },
-    { axis: 'z', c: -13, a0: -28.1, a1: -11.9, ext: -1, open: [win(-17.5, -14.5), win(-26, -22)] },
-    { axis: 'z', c: 13, a0: -28.1, a1: -11.9, ext: 1, open: [win(-17.5, -14), win(-27, -24.5)] },
-    { axis: 'z', c: -2, a0: -28, a1: -12, open: [door(-16.5, -15.5), door(-25.5, -24.5)] },
-    { axis: 'z', c: 2, a0: -28, a1: -12, open: [door(-16, -15), door(-21.75, -20.75), door(-26.25, -25.25)] },
-    { axis: 'x', c: -19.5, a0: -13, a1: -2, open: [] },
-    { axis: 'x', c: -19, a0: 2, a1: 13, open: [door(9.5, 10.5)] },
-    { axis: 'x', c: -23.5, a0: 2, a1: 13, open: [] },
-    { axis: 'z', c: 7, a0: -23.5, a1: -19, open: [] },
-  ],
-  doors: [
-    ['door_game', 'Game Room Door', 'z', -2, -16.5, -15.5, -1, '#ffffff'],
-    ['door_bed3', 'Bedroom Door', 'z', -2, -25.5, -24.5, -1, '#ffffff'],
-    ['door_bed4', 'Bedroom Door', 'z', 2, -16, -15, 1, '#ffffff'],
-    ['door_bath2', 'Bathroom Door', 'z', 2, -21.75, -20.75, 1, '#ffffff'],
-    ['door_lounge', 'Lounge Door', 'z', 2, -26.25, -25.25, 1, '#ffffff'],
-    ['door_attic', 'Attic Door', 'x', -19, 9.5, 10.5, 1, '#ffffff'],
-  ],
-  furnish(w) {
-    // game room: pool table
+  uppers: [
     {
-      const g = w.group(-7.5, -16.3, 0);
-      w.box(2.5, 0.12, 1.4, M('#5a3a22', { rough: 0.6 }), 0, 0.78, 0, g);
-      w.box(2.3, 0.02, 1.2, M('#1f6b3a', { rough: 1 }), 0, 0.85, 0, g);
-      for (const [lx, lz] of [[-1.1, -0.55], [1.1, -0.55], [-1.1, 0.55], [1.1, 0.55]]) w.box(0.14, 0.75, 0.14, M('#5a3a22'), lx, 0.37, lz, g);
-      w.solid(g);
-    }
-    w.tvStand(-7.75, -12.3, P, 1.6);
-    w.sofa(-12.45, -15.75, P / 2, '#40506a');
-    w.armchair(-3.2, -18.6, -P / 2, '#40506a');
-    w.throwable('stool', -4.6, -19.0, 0);
-    w.throwable('stool', -10.4, -19.0, 0);
-    w.throwable('chair', -4.0, -13.0, P, '#d8c3a0');
-    w.throwable('lamp', -12.5, -12.5, 0);
-    w.rug(-7.5, -16.3, 4.0, 2.6, '#3a4a6a', '#b89c6c');
-    // upstairs bedroom
-    w.bed(-7.5, -26.875, 0, 1.6, 2.1, '#c99ab0', '#ffffff');
-    w.throwable('nightstand', -9.0, -27.6, 0);
-    w.throwable('nightstand', -6.0, -27.6, 0);
-    w.dresser(-12.67, -23.0, P / 2, 1.2);
-    w.desk(-3.0, -19.85, P);
-    w.throwable('chair', -3.0, -20.55, 0, '#e8e2d8');
-    w.rug(-7.5, -24.6, 2.4, 1.4, '#e2c4d0', '#b8a07a');
-    // teen bedroom
-    w.bed(5.0, -17.82, 0, 1.4, 2.1, '#3b6fb0', '#ffffff');
-    w.throwable('nightstand', 3.6, -18.55, 0);
-    w.wardrobe(12.62, -12.85, -P / 2);
-    w.desk(7.75, -12.38, P);
-    w.throwable('chair', 7.75, -13.05, 0, '#2b2b2e');
-    w.throwable('toybox', 11.8, -18.4, 0);
-    // upstairs bath
-    w.tub(5.9, -23.025, 0, 2.0);
-    w.toilet(6.66, -20.1, -P / 2);
-    w.vanity('vanity2', 3.6, -19.315, P, 1.0);
-    w.mirror(3.6, -19.075, P);
-    // storage attic
-    w.shelves(12.74, -21.25, -P / 2, 3.0);
-    w.throwable('box', 8.0, -22.6, 0.2);
-    w.throwable('box', 8.7, -21.4, -0.4);
-    w.throwable('box', 9.6, -22.9, 0.1);
-    w.trashBag(10.4, -20.0, 0.8);
-    // lounge
-    w.bookshelf(12.75, -26.5, -P / 2);
-    w.bookshelf(12.75, -25.0, -P / 2);
-    w.armchair(6.5, -26.9, 0, '#b8c4d4');
-    w.armchair(8.2, -26.9, 0, '#b8c4d4');
-    w.coffeeTable(7.35, -25.5, 0);
-    w.throwable('plant', 2.5, -27.5, 0);
-    w.throwable('lamp', 4.0, -27.6, 0);
-    w.throwable('chair', 10.0, -24.2, P, '#d8c3a0');
-    // upstairs hall
-    w.rug(0.7, -25.5, 1.4, 4, '#7a2e2e', '#d9b779');
-    w.throwable('plant', 1.6, -12.6, 0);
-    const S = (x, y, z, r) => w.spot2(x, y, z, r);
-    S(-7.5, 0.87, -16.3, 'game'); S(-4.0, 0.03, -17.3, 'game');
-    S(-7.0, 0.58, -26.3, 'bed3'); S(-3.0, 0.79, -19.85, 'bed3'); S(-5.0, 0.03, -22.0, 'bed3');
-    S(5.6, 0.58, -17.3, 'bed4'); S(10.0, 0.03, -15.5, 'bed4');
-    S(4.0, 0.03, -21.5, 'bath2');
-    S(10.5, 0.03, -21.0, 'attic'); S(12.74, 0.88, -21.0, 'attic');
-    S(7.35, 0.475, -25.5, 'lounge'); S(10.5, 0.03, -26.5, 'lounge');
-    S(0.8, 0.03, -14.5, 'hall2');
-  },
+      base: 3.4, wallH: 3.2,
+      rooms: [
+        ['hall2', 'Upper Landing', -2.5, 2.5, -26, -12, 'marble', HALL_SW, [{ x: 2.0, z: -25.4 }, { x: 2.0, z: -12.6 }], true],
+        ['bed1', 'Master Suite', -9, -2.5, -19, -12, 'carpet', { x: -2.59, z: -13.0, nx: -1, nz: 0 }, [{ x: -8.4, z: -18.4 }, { x: -3.1, z: -18.4 }]],
+        ['bath', 'Master Bath', -9, -2.5, -26, -19, 'bathTile', { x: -2.59, z: -23.0, nx: -1, nz: 0 }, [{ x: -8.4, z: -25.4 }, { x: -3.2, z: -21.5 }]],
+        ['bed2', 'Guest Suite', 2.5, 9, -19, -12, 'carpet2', { x: 2.59, z: -13.0, nx: 1, nz: 0 }, [{ x: 8.4, z: -18.4 }, { x: 3.2, z: -18.4 }]],
+        ['bath2', 'Guest Bath', 2.5, 6, -26, -19, 'bathTile', { x: 2.59, z: -23.0, nx: 1, nz: 0 }, [{ x: 3.2, z: -21.0 }]],
+        ['storage', 'Linen Closet', 6, 9, -26, -19, 'concrete', { x: 6.6, z: -19.09, nx: 0, nz: -1 }, [{ x: 8.4, z: -25.4 }, { x: 6.6, z: -25.4 }]],
+      ],
+      walls: [
+        { axis: 'x', c: -12, a0: -9.1, a1: 9.1, ext: 1, open: [win(-7.5, -4.5), win(-1, 1), win(4.5, 7.5)] },
+        { axis: 'x', c: -26, a0: -9.1, a1: 9.1, ext: -1, open: [win(-7, -5, 1.1, 2.1), win(-1, 1), win(3.5, 5.2, 1.1, 2.1)] },
+        { axis: 'z', c: -9, a0: -26.1, a1: -11.9, ext: -1, open: [win(-17.5, -14), win(-24, -21, 1.1, 2.1)] },
+        { axis: 'z', c: 9, a0: -26.1, a1: -11.9, ext: 1, open: [win(-17.5, -14)] },
+        { axis: 'z', c: -2.5, a0: -26, a1: -12, open: [door(-14.6, -13.4), door(-24.6, -23.4)] },
+        { axis: 'z', c: 2.5, a0: -26, a1: -12, open: [door(-14.6, -13.4), door(-24.6, -23.4)] },
+        { axis: 'x', c: -19, a0: -9, a1: -2.5, open: [] },
+        { axis: 'x', c: -19, a0: 2.5, a1: 9, open: [door(7.0, 8.0)] },
+        { axis: 'z', c: 6, a0: -26, a1: -19, open: [] },
+      ],
+      doors: [
+        ['door_bed1', 'Master Suite Door', 'z', -2.5, -14.6, -13.4, -1, '#5a2e1a'],
+        ['door_bath', 'Master Bath Door', 'z', -2.5, -24.6, -23.4, -1, '#5a2e1a'],
+        ['door_bed2', 'Guest Suite Door', 'z', 2.5, -14.6, -13.4, 1, '#5a2e1a'],
+        ['door_bath2', 'Guest Bath Door', 'z', 2.5, -24.6, -23.4, 1, '#5a2e1a'],
+        ['door_storage', 'Linen Closet Door', 'x', -19, 7.0, 8.0, 1, '#5a2e1a'],
+      ],
+      furnish(w) {
+        const red = '#8a1a1a', gold = '#d9b779';
+        w.rug(0.9, -14.6, 1.5, 4.6, red, gold); w.rug(0.9, -23.3, 1.5, 4.6, red, gold);
+        w.candelabra(2.15, -16.6); w.pedestalVase(2.15, -22.2);
+        w.throwable('chest', -1.95, -12.8, P / 2);
+        w.picture(2.425, -24.2, -P / 2, 1.8, '#3a2a5a');
+        w.chandelier(0.9, -23.5, 3.2);
+        // master suite
+        w.canopyBed(-5.75, -17.82, 0, 1.9, 2.2, '#7a1f2a');
+        w.throwable('nightstand', -7.2, -18.55, 0); w.throwable('nightstand', -4.3, -18.55, 0);
+        w.candle(-7.2, 0.6, -18.6); w.candle(-4.3, 0.6, -18.6);
+        w.wardrobe(-8.63, -12.85, P / 2, '#4a2414');
+        w.dresser(-3.3, -12.35, P, 1.0);
+        w.rug(-5.75, -15.4, 3.6, 2.2, red, gold);
+        w.throwable('chair', -3.6, -16.0, -P / 2, '#5a2e1a');
+        // master bath
+        w.tub(-5.75, -25.525, 0, 2.0);
+        w.toilet(-8.68, -20.0, P / 2);
+        w.vanity('vanity', -4.0, -19.315, P, 1.0);
+        w.mirror(-4.0, -19.075, P);
+        w.candle(-6.6, 0.55, -25.2); w.candle(-4.9, 0.55, -25.2);
+        // guest suite
+        w.canopyBed(5.75, -17.87, 0, 1.6, 2.1, '#2a3a6a');
+        w.throwable('nightstand', 4.4, -18.55, 0); w.throwable('nightstand', 7.1, -18.55, 0);
+        w.wardrobe(8.63, -12.85, -P / 2, '#4a2414');
+        w.desk(3.3, -12.38, P);
+        w.throwable('chair', 3.3, -13.05, 0, '#5a2e1a');
+        w.rug(5.75, -15.5, 3.0, 2.0, red, gold);
+        // guest bath + linen closet
+        w.tub(4.25, -25.525, 0, 2.0);
+        w.toilet(5.67, -20.0, -P / 2);
+        w.vanity('vanity2', 3.4, -19.315, P, 0.8);
+        w.mirror(3.4, -19.075, P);
+        w.shelves(8.74, -22.5, -P / 2, 3.0);
+        w.throwable('box', 6.6, -24.6, 0.2);
+        w.throwable('box', 7.4, -25.4, -0.3);
+        const S = (x, y, z, r) => w.spot2(x, y, z, r);
+        S(-5.2, 0.58, -17.4, 'bed1'); S(-4.0, 0.03, -14.0, 'bed1'); S(-3.3, 0.93, -12.3, 'bed1');
+        S(-6.0, 0.03, -22.0, 'bath'); S(6.0, 0.58, -17.4, 'bed2'); S(5.0, 0.03, -14.0, 'bed2');
+        S(3.6, 0.03, -21.5, 'bath2'); S(8.74, 0.88, -22.0, 'storage'); S(1.6, 0.03, -16.0, 'hall2');
+      },
+    },
+    {
+      base: 6.8, wallH: 3.2,
+      rooms: [
+        ['hall3', 'Top Landing', -2.5, 2.5, -26, -12, 'marble', HALL_SW, [{ x: 2.0, z: -25.4 }, { x: 2.0, z: -12.6 }], true],
+        ['game', 'Ballroom', -9, -2.5, -26, -12, 'lightWood', { x: -2.59, z: -13.0, nx: -1, nz: 0 }, [{ x: -8.4, z: -25.4 }, { x: -8.4, z: -12.6 }]],
+        ['study', 'Study', 2.5, 9, -19, -12, 'carpet', { x: 2.59, z: -13.0, nx: 1, nz: 0 }, [{ x: 8.4, z: -18.4 }, { x: 8.4, z: -12.6 }]],
+        ['attic', 'Attic', 2.5, 9, -26, -19, 'concrete', { x: 4.1, z: -19.09, nx: 0, nz: -1 }, [{ x: 8.4, z: -25.4 }, { x: 3.1, z: -25.4 }]],
+      ],
+      walls: [
+        { axis: 'x', c: -12, a0: -9.1, a1: 9.1, ext: 1, open: [win(-7.5, -4.5), win(-1, 1), win(4.5, 7.5)] },
+        { axis: 'x', c: -26, a0: -9.1, a1: 9.1, ext: -1, open: [win(-7.5, -4.5), win(-1, 1)] },
+        { axis: 'z', c: -9, a0: -26.1, a1: -11.9, ext: -1, open: [win(-17, -14), win(-24, -21)] },
+        { axis: 'z', c: 9, a0: -26.1, a1: -11.9, ext: 1, open: [win(-17, -14)] },
+        { axis: 'z', c: -2.5, a0: -26, a1: -12, open: [door(-14.6, -13.4), door(-24.6, -23.4)] },
+        { axis: 'z', c: 2.5, a0: -26, a1: -12, open: [door(-14.6, -13.4)] },
+        { axis: 'x', c: -19, a0: 2.5, a1: 9, open: [door(4.5, 5.5)] },
+      ],
+      doors: [
+        ['door_ball1', 'Ballroom Door', 'z', -2.5, -14.6, -13.4, -1, '#5a2e1a'],
+        ['door_ball2', 'Ballroom Door', 'z', -2.5, -24.6, -23.4, -1, '#5a2e1a'],
+        ['door_study', 'Study Door', 'z', 2.5, -14.6, -13.4, 1, '#5a2e1a'],
+        ['door_attic', 'Attic Door', 'x', -19, 4.5, 5.5, 1, '#5a2e1a'],
+      ],
+      furnish(w) {
+        const red = '#8a1a1a', gold = '#d9b779';
+        w.rug(0.9, -14.6, 1.5, 4.6, red, gold); w.rug(0.9, -23.3, 1.5, 4.6, red, gold);
+        w.armor(2.1, -13.0, -P / 2); w.armor(2.1, -25.0, -P / 2);
+        w.candelabra(-2.05, -24.8);
+        // ballroom
+        w.piano(-7.6, -22.8, P / 2);
+        w.rug(-5.75, -19.0, 5.0, 9.0, red, gold);
+        w.chandelier(-5.75, -16.0, 3.2); w.chandelier(-5.75, -22.0, 3.2);
+        w.sofa(-8.45, -15.0, P / 2, '#7a1f2a');
+        w.grandfatherClock(-8.7, -12.6, P / 2);
+        w.armor(-3.0, -25.5, 0);
+        for (const [x, z] of [[-5.0, -16.0], [-4.2, -17.0], [-5.8, -17.2]]) w.throwable('chair', x, z, Math.atan2(-5 - x, -16.6 - z), '#5a2e1a');
+        w.throwable('sidetable', -5.0, -16.8, 0);
+        w.candelabra(-3.05, -12.6);
+        w.throwable('plant', -8.5, -25.5, 0);
+        // study
+        w.desk(8.62, -16.0, -P / 2);
+        w.throwable('chair', 8.0, -16.0, P / 2, '#3a1a0e');
+        w.bookshelf(3.5, -18.75, 0); w.bookshelf(7.5, -18.75, 0);
+        w.armchair(3.6, -12.9, P, '#2a4a3a');
+        w.candle(8.6, 0.76, -16.5, 0.15);
+        w.rug(5.75, -15.6, 3.0, 2.2, red, gold);
+        // attic: old junk
+        w.throwable('chest', 3.5, -25.3, 0); w.throwable('chest', 6.0, -25.4, 0.3);
+        w.throwable('box', 8.3, -24.0, 0.2); w.throwable('box', 7.5, -21.0, -0.4); w.throwable('box', 3.4, -21.6, 0.1);
+        w.trashBag(6.5, -22.5, 0.8);
+        const S = (x, y, z, r) => w.spot2(x, y, z, r);
+        S(-5.0, 0.6, -16.8, 'game'); S(-6.0, 0.03, -20.5, 'game'); S(-4.0, 0.03, -24.0, 'game');
+        S(8.62, 0.79, -15.5, 'study'); S(5.0, 0.03, -15.0, 'study');
+        S(5.0, 0.03, -23.0, 'attic'); S(1.6, 0.03, -21.0, 'hall3');
+      },
+    },
+  ],
 };
-LARGE.name = 'Luxury mansion (2 stories)';
 
 const LAYOUTS = { small: SMALL, medium: MEDIUM, large: LARGE };
 export const HOUSE_KINDS = ['small', 'medium', 'large', 'duplex'];
