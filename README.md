@@ -26,6 +26,7 @@ traffic. For play over the internet, deploy it to any Node host that supports We
 | Sword button | Attack with the item in your hand: swing, throw a grenade, drink or heal, toggle the flashlight |
 | Arrow button | Jump |
 | Crouch button | Crouch (toggle): crouch-walk and squeeze under low gaps |
+| Throw button | Throw what's in your hand. Grenades: press the sword button to pull the pin, then THROW before it goes off in your hand |
 | Doors | Tap anywhere on a door to open or close it |
 | Pop-up prompts | Tap "Pick up", "Open", "Turn On", "Give Teddy Bear"... on the prompt floating over the object |
 | Hotbar, backpack | Tap a slot to hold that item. The backpack opens the inventory: tap an item, then a slot, to move it. Drop or use items from there |

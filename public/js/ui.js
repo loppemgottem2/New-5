@@ -147,6 +147,7 @@ export class HUD {
     hold($('btn-attack'), () => { this.input.attack = true; this.input.attackPressed = true; }, () => { this.input.attack = false; });
     hold($('btn-jump'), () => { this.input.jump = true; this.input.jumpHeld = true; }, () => { this.input.jumpHeld = false; });
     hold($('btn-crouch'), () => { this.input.crouchToggle = true; });
+    hold($('btn-throw'), () => { this.input.throwPressed = true; });
     $('btn-restart').addEventListener('click', () => this.onRestart?.());
     $('btn-go-menu').addEventListener('click', () => this.onMenu?.());
     const prompt = $('prompt');
@@ -169,6 +170,7 @@ export class HUD {
       this.keys.add(k);
       if (k === ' ') { this.input.jump = true; this.input.jumpHeld = true; }
       if (k === 'c' || k === 'control') this.input.crouchToggle = true;
+      if (k === 'g' || k === 'q') this.input.throwPressed = true;
       if (k === 'f') { this.input.attack = true; this.input.attackPressed = true; }
       if (k === 'e') { if (this.promptTarget) this.onPrompt?.(this.promptTarget); else this.onKeyDoor?.(); }
       if (k >= '1' && k <= '5') this.onSlot?.(Number(k) - 1);
@@ -198,7 +200,7 @@ export class HUD {
   consumeInput() {
     const i = this.input;
     const out = { ...i };
-    i.lookX = 0; i.lookY = 0; i.zoom = 0; i.attackPressed = false; i.jump = false; i.crouchToggle = false;
+    i.lookX = 0; i.lookY = 0; i.zoom = 0; i.attackPressed = false; i.jump = false; i.crouchToggle = false; i.throwPressed = false;
     return out;
   }
 

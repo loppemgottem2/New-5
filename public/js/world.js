@@ -234,6 +234,9 @@ export class World {
     // flashlight spotlight for the local player
     this.spot = new THREE.SpotLight('#fff3d6', 0, 22, 0.42, 0.45, 1.4);
     scene.add(this.spot, this.spot.target);
+    // a thrown/dropped flashlight that's still switched on
+    this.dropLight = new THREE.SpotLight('#fff3d6', 0, 16, 0.45, 0.5, 1.4);
+    scene.add(this.dropLight, this.dropLight.target);
     this.flashT = 0;
     this.buildHouse({ kind: 'medium', floor: 0, seed: 1 });
   }
@@ -245,6 +248,7 @@ export class World {
     m.castShadow = true;
     m.receiveShadow = true;
     m.userData.static = isStatic;
+    m.userData.shell = !!this.shellMode;
     parent.add(m);
     return m;
   }
@@ -254,6 +258,7 @@ export class World {
     m.castShadow = true;
     m.receiveShadow = true;
     m.userData.static = isStatic;
+    m.userData.shell = !!this.shellMode;
     parent.add(m);
     return m;
   }
@@ -601,6 +606,7 @@ export class World {
   // =====================================================================
   // HOUSES: a premade layout is picked each round (small / medium / large / duplex)
   clearHouse() {
+    this.roomMeshes = [];
     if (this.hroot) {
       this.hroot.traverse((o) => { if (o.isMesh && o.geometry.userData.own) o.geometry.dispose(); });
       this.scene.remove(this.hroot);
@@ -623,6 +629,9 @@ export class World {
     this.hole = null;
     this.doorDefs = [];
     this.spiral = null;
+    this.pendingPictures = [];
+    this.arches = [];
+    this.portals = [];
     this.wardN = 0;
     this.flameMat = null;
   }
@@ -704,6 +713,7 @@ export class World {
       this.cur = this.hroot;
       this.buildShell(L, duplex, floor);
       for (const o of L.outside) this.outsideItems.push({ type: o[0], x: o[1], y: o[2], z: o[3], ry: o[4] || 0 });
+      this.hangPictures();
       this.mergeStatic(this.hroot);
     } finally {
       Math.random = orig;
@@ -714,6 +724,7 @@ export class World {
     }
     // windows per room (used by darkness checks)
     for (const room of this.rooms) room.windows = this.windows.filter((w) => w.level === room.level && pointInRect(w.x - w.nx * 0.3, w.z - w.nz * 0.3, room.rect)).length;
+    this.buildPortals();
     // one navigation grid per floor intruders can walk on
     this.navs = this.levels.map((lv, i) => {
       const yb = lv.base;
@@ -773,6 +784,7 @@ export class World {
     // ceiling (a thicker slab between the two floors of a duplex)
     const W = L.x1 - L.x0, D = L.z1 - L.z0, cx = (L.x0 + L.x1) / 2, cz = (L.z0 + L.z1) / 2;
     const ceilM = M(L.dirty ? '#cfc6b2' : '#efece6', { rough: 1 });
+    this.shellMode = true;
     if (L.slabTo) {
       // floor between stories, with the stairwell cut out
       const th = L.slabTo - L.wallH;
@@ -780,18 +792,23 @@ export class World {
         this.box(r.x1 - r.x0, th, r.z1 - r.z0, ceilM, (r.x0 + r.x1) / 2, L.wallH + th / 2, (r.z0 + r.z1) / 2);
         this.addRectAbs(r.x0, r.z0, r.x1, r.z1, this.yb + L.wallH, this.yb + L.slabTo, { noNav: true });
       }
+      this.shellMode = false;
       return;
     }
     const th = slabAbove ? FLOOR_H - L.wallH : 0.1;
     this.box(W + 0.3, th, D + 0.3, ceilM, cx, L.wallH + th / 2, cz);
+    this.shellMode = false;
   }
 
   /** Spiral staircase through every story: one full turn per floor around a center column. */
   buildSpiral(S, levels) {
+    const prevShell = this.shellMode; this.shellMode = true;
+    try {
     const { cx, cz, R, r0 } = S;
     const steps = S.steps || 16, H = levels[1].base - levels[0].base;
     const flights = levels.length - 1;
-    this.spiral = { cx, cz, R, r0, steps, H, bases: levels.map((l) => l.base), flights, t0: 0 };
+    S.railGap = 0.42;
+    this.spiral = { cx, cz, R, r0, steps, H, bases: levels.map((l) => l.base), flights, t0: 0, railGap: S.railGap };
     const wood = M('#6b3a22', { rough: 0.5 });
     const carpet = M('#8a1a1a', { rough: 1 });
     const brass = M('#c9a64a', { metal: 0.8, rough: 0.3 });
@@ -808,12 +825,19 @@ export class World {
         st.rotation.y = -a;
         const rugM = this.mesh(boxGeo(R - r0 - 0.15, 0.012, depth * 0.8), carpet, sx, h + 0.006, sz, this.uroot);
         rugM.rotation.y = -a; rugM.castShadow = false;
-        // outer baluster + rail piece
-        const ox = cx + Math.cos(a) * (R - 0.04), oz = cz + Math.sin(a) * (R - 0.04);
-        this.mesh(boxGeo(0.03, 0.95, 0.03), brass, ox, h + 0.47, oz, this.uroot).castShadow = false;
-        const rl = this.mesh(boxGeo(0.05, 0.05, R * da * 1.1), wood, ox, h + 0.97, oz, this.uroot);
-        rl.rotation.y = -a; rl.rotation.x = Math.atan2(H / steps, R * da);
+        // outer baluster (not at the openings where you step on/off)
+        if (a > S.railGap && a < Math.PI * 2 - S.railGap) {
+          const ox = cx + Math.cos(a) * (R - 0.04), oz = cz + Math.sin(a) * (R - 0.04);
+          this.mesh(boxGeo(0.03, 0.95, 0.03), brass, ox, h + 0.47, oz, this.uroot).castShadow = false;
+        }
       }
+      // one continuous handrail following the spiral, open at the bottom and top of each flight
+      const pts = [];
+      for (let k = 0; k <= 48; k++) {
+        const a = S.railGap + (k / 48) * (Math.PI * 2 - 2 * S.railGap);
+        pts.push(new THREE.Vector3(cx + Math.cos(a) * (R - 0.04), levels[f].base + (a / (Math.PI * 2)) * H + 1.0, cz + Math.sin(a) * (R - 0.04)));
+      }
+      this.mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 96, 0.03, 8, false), wood, 0, 0, 0, this.uroot);
       // the AI's route up this flight: in from the east, around the column, out east one floor up
       const path = [{ x: cx + R + 0.4, z: cz - 0.05 }];
       for (let k = 1; k <= 11; k++) { const a = (k / 12) * Math.PI * 2; path.push({ x: cx + Math.cos(a) * rm, z: cz + Math.sin(a) * rm }); }
@@ -835,6 +859,7 @@ export class World {
         this.addRectAbs(Math.min(x0, x1) - 0.04, Math.min(z0, z1) - 0.04, Math.max(x0, x1) + 0.04, Math.max(z0, z1) + 0.04, b, b + 1.1, { noNav: true });
       }
     }
+    } finally { this.shellMode = prevShell; }
   }
 
   /** Candidate step heights of the spiral at (x, z), or null when not on it. */
@@ -851,7 +876,20 @@ export class World {
     return out;
   }
   /** Is (x, z) blocked by spiral steps for someone with feet at feetY? */
-  spiralBlocks(x, z, feetY, height = 1.7) {
+  spiralBlocks(x, z, feetY, height = 1.7, rad = 0.3) {
+    const S = this.spiral;
+    const dx = x - S.cx, dz = z - S.cz, r = Math.hypot(dx, dz);
+    // handrail + balusters along the outer edge: a solid fence except at each floor's opening
+    if (Math.abs(r - (S.R - 0.04)) < rad + 0.04) {
+      let a = Math.atan2(dz, dx);
+      if (a < 0) a += Math.PI * 2;
+      if (a > S.railGap && a < Math.PI * 2 - S.railGap) {
+        for (let f = 0; f < S.flights; f++) {
+          const step = S.bases[f] + (Math.floor((a / (Math.PI * 2)) * S.steps) + 1) * (S.H / S.steps);
+          if (feetY < step + 1.02 && feetY + height > step - 0.05) return true;
+        }
+      }
+    }
     const hs = this.spiralHeights(x, z);
     if (!hs) return false;
     for (const h of hs) if (h > feetY + 0.36 && h - 0.3 < feetY + height) return true;
@@ -894,6 +932,8 @@ export class World {
 
   /** Wall with door/window/arch openings. Collision skips door + arch openings. */
   wall({ axis, c, a0, a1, open = [], ext = 0 }, primary = true, H = 2.8, ranged = false, level = 0) {
+    const prevShell = this.shellMode; this.shellMode = true;
+    try {
     const paint = this.mats.paint, siding = this.mats.sidingM;
     const ops = [...open].sort((a, b) => a.a0 - b.a0);
     const piece = (s0, s1, y0, y1) => {
@@ -921,6 +961,7 @@ export class World {
       piece(o.a0, o.a1, 0, o.y0);
       piece(o.a0, o.a1, Math.min(o.y1, H), H);
       if (o.type !== 'window') { rect(runStart, o.a0); runStart = o.a1; }
+      if (o.type === 'arch' && primary) this.arches.push({ axis, c, a0: o.a0, a1: o.a1, base: this.yb });
       else if (primary && ext) {
         const mid = (o.a0 + o.a1) / 2;
         const nx = axis === 'z' ? ext : 0, nz = axis === 'x' ? ext : 0;
@@ -932,9 +973,12 @@ export class World {
     }
     piece(cur, a1, 0, H);
     rect(runStart, a1);
+    } finally { this.shellMode = prevShell; }
   }
 
   buildShell(L, duplex, floor) {
+    const prevShell = this.shellMode; this.shellMode = true;
+    try {
     const trim = this.mats.trim, sidingM = this.mats.sidingM;
     const W = L.x1 - L.x0, D = L.z1 - L.z0, cz = (L.z0 + L.z1) / 2;
     const top = HOUSE.top;
@@ -986,9 +1030,12 @@ export class World {
       this.addRectAbs(L.x0 - 0.1, L.z0 - 0.1, L.x1 + 0.1, L.z1 + 0.1, FLOOR_H - 0.2, FLOOR_H, { noNav: true });
       this.buildDuplexStairs(L);
     }
+    } finally { this.shellMode = prevShell; }
   }
 
   buildDuplexStairs(L) {
+    const prevShell = this.shellMode; this.shellMode = true;
+    try {
     const conc = M('#b9b4ab', { map: TEX.concrete, rough: 0.9 });
     const rail = M('#2d2f33', { rough: 0.5, metal: 0.6 });
     const zf = L.z1 + 0.125, zb = -10.6;
@@ -1020,9 +1067,12 @@ export class World {
     const hr = this.box(sl, 0.05, 0.05, rail, 2.5 + (n * tread) / 2, FLOOR_H / 2 + 0.9, zb - 0.04);
     hr.rotation.z = -Math.atan2(FLOOR_H, n * tread);
     this.addRectAbs(2.5, zb - 0.08, 2.5 + n * tread, zb, 0.25, FLOOR_H + 1.1, { noNav: true });
+    } finally { this.shellMode = prevShell; }
   }
 
   lockedDoors(L, base) {
+    const prevShell = this.shellMode; this.shellMode = true;
+    try {
     for (const d of L.doors) {
       if (d[0] !== 'door_front' && d[0] !== 'door_back') continue;
       const [, , axis, c, a0, a1, , color] = d;
@@ -1034,6 +1084,7 @@ export class World {
       if (axis === 'x') this.addRectAbs(a0, c - t, a1, c + t, base, base + 2.2, { locked: true });
       else this.addRectAbs(c - t, a0, c + t, a1, base, base + 2.2, { locked: true });
     }
+    } finally { this.shellMode = prevShell; }
   }
 
   buildDoors(list) {
@@ -1389,9 +1440,25 @@ export class World {
 
   // ---------------- furniture
   picture(x, z, rotY, y, color) {
-    const g = this.group(x, z, rotY);
-    this.box(0.7, 0.5, 0.03, M('#3a2a1a'), 0, y, 0.015, g).castShadow = false;
-    this.box(0.6, 0.4, 0.035, M(color, { rough: 0.6 }), 0, y, 0.02, g).castShadow = false;
+    // hung later, once every wall/door/window exists, so it can be checked
+    this.pendingPictures.push({ x, z, rotY, y, color, parent: this.cur, yb: this.yb });
+  }
+  hangPictures() {
+    for (const pc of this.pendingPictures) {
+      const nx = Math.sin(pc.rotY), nz = Math.cos(pc.rotY); // the picture faces this way
+      const bx = pc.x - nx * 0.12, bz = pc.z - nz * 0.12; // a point just inside the wall behind it
+      const tx = Math.abs(nz) > 0.5 ? 1 : 0, tz = 1 - tx; // along the wall
+      const ys = pc.yb + pc.y;
+      // solid wall behind the whole frame (no door gap) ...
+      const solid = [-0.4, 0, 0.4].every((o) => this.rects.some((r) => r.wall && pointInRect(bx + tx * o, bz + tz * o, r) && r.y0 <= ys && r.h >= ys));
+      // ... and not over a window
+      const overWindow = this.windows.some((w) => Math.hypot(w.x - pc.x, w.z - pc.z) < w.len / 2 + 0.5);
+      if (!solid || overWindow) continue;
+      const g = this.group(pc.x, pc.z, pc.rotY, pc.parent);
+      this.box(0.7, 0.5, 0.03, M('#3a2a1a'), 0, pc.y, 0.015, g).castShadow = false;
+      this.box(0.6, 0.4, 0.035, M(pc.color, { rough: 0.6 }), 0, pc.y, 0.02, g).castShadow = false;
+    }
+    this.pendingPictures = [];
   }
 
   rug(x, z, w, d, color, border) {
@@ -1658,20 +1725,34 @@ export class World {
 
   // ---------------- doors
   // ---------------- static merge (draw call reduction)
+  /** Room a static mesh belongs to (for culling), or null for walls/shell/anything spanning rooms. */
+  meshRoom(o, g) {
+    if (o.userData.shell || !this.rooms.length) return null;
+    g.computeBoundingBox();
+    const b = g.boundingBox, cy = (b.min.y + b.max.y) / 2;
+    for (const r of this.rooms) {
+      const R = r.rect, base = r.base ?? 0;
+      if (b.min.x >= R.x0 - 0.06 && b.max.x <= R.x1 + 0.06 && b.min.z >= R.z0 - 0.06 && b.max.z <= R.z1 + 0.06 && cy >= base - 0.1 && cy <= base + HOUSE.wallH + 0.2) return r;
+    }
+    return null;
+  }
+
   mergeStatic(rootObj) {
     rootObj.updateMatrixWorld(true);
     const buckets = new Map();
     const remove = [];
+    const byRoom = rootObj === this.hroot;
     rootObj.traverse((o) => {
       if (!o.isMesh || !o.userData.static) return;
       const g = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone();
       g.applyMatrix4(o.matrixWorld);
+      const room = byRoom ? this.meshRoom(o, g) : null;
       for (const name of Object.keys(g.attributes)) if (!['position', 'normal', 'uv'].includes(name)) g.deleteAttribute(name);
       if (!g.attributes.uv) g.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
       if (!g.attributes.normal) g.computeVertexNormals();
-      const key = o.material.uuid + (o.castShadow ? '|c' : '|n');
+      const key = o.material.uuid + (o.castShadow ? '|c' : '|n') + (room ? '|' + room.id + room.level : '');
       let b = buckets.get(key);
-      if (!b) { b = { mat: o.material, cast: o.castShadow, geos: [] }; buckets.set(key, b); }
+      if (!b) { b = { mat: o.material, cast: o.castShadow, geos: [], room }; buckets.set(key, b); }
       b.geos.push(g);
       remove.push(o);
     });
@@ -1684,6 +1765,7 @@ export class World {
       const m = new THREE.Mesh(merged, b.mat);
       m.castShadow = b.cast && !b.mat.transparent;
       m.receiveShadow = !b.mat.transparent;
+      if (b.room) { m.userData.room = b.room; (this.roomMeshes ||= []).push(m); }
       rootObj.add(m);
     }
   }
@@ -1788,7 +1870,7 @@ export class World {
       p.x += dx / steps; p.z += dz / steps;
       this.resolveCircle(p, rad, feetY, height);
       // spiral steps above you work like a wall
-      if (this.spiral && this.spiralBlocks(p.x, p.z, feetY, height)) { p.x = ox; p.z = oz; }
+      if (this.spiral && this.spiralBlocks(p.x, p.z, feetY, height, rad)) { p.x = ox; p.z = oz; }
     }
   }
   /** Is there something above a crouching player that would hit their head if they stood up? */
@@ -1810,10 +1892,11 @@ export class World {
     return g;
   }
   /** Line of sight at height (base + yRel), blocked by walls / closed doors / tall furniture. */
-  losBlocked(x1, z1, x2, z2, yRel = 1.3, base = 0) {
+  losBlocked(x1, z1, x2, z2, yRel = 1.3, base = 0, ignoreX, ignoreZ) {
     const y = base + yRel;
     for (const r of this.rects) {
       if (!r.active || r.h < y || r.y0 > y) continue;
+      if (ignoreX !== undefined && pointInRect(ignoreX, ignoreZ, r, 0.05)) continue; // the thing the target sits on
       if (segRectT(x1, z1, x2, z2, r) >= 0) return true;
     }
     return false;
@@ -1839,6 +1922,7 @@ export class World {
     const it = this.inter.get(id);
     if (!it) return;
     it.open = !!open;
+    if (it.kind === 'door') this.navDirty = true;
     if (it.kind === 'switch') {
       it.room.on = it.open;
       it.room.light.intensity = it.open ? it.room.light.userData.on : 0;
@@ -1863,7 +1947,68 @@ export class World {
     return !it || it.open;
   }
 
+  /** Links between rooms (doors, arches, the stairwell) used to work out which rooms can be seen. */
+  buildPortals() {
+    this.portals = [];
+    const side = (axis, c, mid, base, s) => (axis === 'z' ? this.roomAt(c + s * 0.3, mid, base + 0.5) : this.roomAt(mid, c + s * 0.3, base + 0.5));
+    for (const d of this.doorDefs) {
+      const mid = (d.a0 + d.a1) / 2;
+      const a = side(d.axis, d.c, mid, d.base, -1), b = side(d.axis, d.c, mid, d.base, 1);
+      this.portals.push({ a, b, door: this.inter.get(d.id) });
+    }
+    for (const ar of this.arches) {
+      const mid = (ar.a0 + ar.a1) / 2;
+      this.portals.push({ a: side(ar.axis, ar.c, mid, ar.base, -1), b: side(ar.axis, ar.c, mid, ar.base, 1), door: null });
+    }
+    // open stairwell: the halls of every floor see each other
+    if (this.hole) {
+      const halls = this.rooms.filter((r) => pointInRect((this.hole.x0 + this.hole.x1) / 2, (this.hole.z0 + this.hole.z1) / 2, r.rect));
+      for (let i = 0; i < halls.length; i++) for (let j = i + 1; j < halls.length; j++) this.portals.push({ a: halls[i], b: halls[j], door: null });
+    }
+  }
+
+  /**
+   * Rooms that could be visible from a camera position: its room plus everything reachable through
+   * open doors, arches and the stairwell. null = camera is outside, show everything.
+   */
+  visibleRooms(x, y, z) {
+    if (!this.isInside(x, z)) return null;
+    const start = this.roomAt(x, z, y - 1.2) || this.roomAt(x, z, y - 0.4);
+    if (!start) return null;
+    const seen = new Set([start]);
+    const queue = [start];
+    while (queue.length) {
+      const r = queue.shift();
+      for (const p of this.portals) {
+        if (p.door && Math.abs(p.door.angle) < 0.12) continue; // closed door
+        const other = p.a === r ? p.b : p.b === r ? p.a : undefined;
+        if (other === undefined) continue;
+        if (other === null) return null; // looking out an open outside door: show everything
+        if (!seen.has(other)) { seen.add(other); queue.push(other); }
+      }
+    }
+    return seen;
+  }
+
+  /** Open door panels become obstacles on the navigation grid so intruders walk around them. */
+  updateDoorNav() {
+    this.navDirty = false;
+    this.navVersion = (this.navVersion || 0) + 1;
+    if (!this.navs) return;
+    const per = this.navs.map(() => []);
+    for (const it of this.inter.values()) {
+      if (it.kind !== 'door' || !it.open) continue;
+      it.pivot.updateMatrixWorld(true);
+      const a = new THREE.Vector3().setFromMatrixPosition(it.pivot.matrixWorld);
+      const th = (it.base || 0) + it.openAngle;
+      const b = { x: a.x + Math.cos(th) * it.width, z: a.z - Math.sin(th) * it.width };
+      per[this.levelOf(it.y0 + 0.1)]?.push({ ax: a.x, az: a.z, bx: b.x, bz: b.z });
+    }
+    this.navs.forEach((n, i) => n.setDynamicSegments(per[i], 0.3));
+  }
+
   update(dt) {
+    if (this.navDirty) this.updateDoorNav();
     for (const it of this.inter.values()) {
       if (it.kind === 'door' || it.kind === 'cab') {
         const target = it.open ? it.openAngle : 0;

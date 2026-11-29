@@ -36,7 +36,7 @@ function squatterLook(id) {
     hairColor: p(female ? hairColors.slice(0, 11) : hairColors),
     eyes: p(['round', 'narrow', 'big']), eyeColor: p(['#3a2414', '#5c8a3a', '#3a6fb0', '#1a1a1a']),
     brows: p(['normal', 'thick', 'raised', 'angry']),
-    mouth: p(['open', 'grin', 'neutral', 'smile']),
+    mouth: p(['open', 'neutral', 'smile', 'frown']),
     facial: female ? 'none' : p(['stubble', 'beard', 'stubble', 'none', 'mustache']),
     top: p(female ? ['tshirt', 'hoodie', 'tank', 'sweater', 'jacket', 'dress'] : ['tshirt', 'hoodie', 'tank', 'sweater', 'jacket']),
     topColor: p(['#6b6a4a', '#5a4a3a', '#4a5a5a', '#7a6a58', '#5a3a3a', '#7a7462', '#3a4a3a', '#6a4a6a', '#4a4a6a']),
@@ -259,6 +259,7 @@ export class Intruder {
   navLevel(gx, gz, speed, dt, repathEvery, arriveDist, level) {
     const w = this.game.world;
     const nav = w.navs[level] || w.nav;
+    if (this.navVer !== w.navVersion) { this.navVer = w.navVersion; this.path = null; } // a door opened/closed: re-plan
     this.repathT -= dt;
     const goalMoved = !this.goal || Math.hypot(this.goal.x - gx, this.goal.z - gz) > 0.6;
     if (!this.path || (goalMoved && this.repathT <= 0) || this.repathT < -4) {
@@ -1106,9 +1107,15 @@ export class Intruder {
         // getting back up where the body landed
         const longFall = r.rag.dur > 1;
         const res = stopRagdoll(r);
-        this.x = this.tx = res.x; this.z = this.tz = res.z;
-        this.y = this.ty = Math.max(this.game.world.groundAt(res.x, res.z, 0.3, res.y + 0.4), res.y > 0 ? 0 : 0);
-        if (longFall) this.rot = this.trot = res.yaw;
+        const gy = this.game.world.groundAt(res.x, res.z, 0.3, res.y + 0.4);
+        if (this.game.isHost) {
+          this.x = this.tx = res.x; this.z = this.tz = res.z; this.y = this.ty = gy;
+          if (longFall) this.rot = this.trot = res.yaw;
+        } else {
+          // the host's copy is the real one: start where our body landed and glide to the host's position
+          this.x = res.x; this.z = res.z; this.y = gy;
+          if (longFall) this.rot = res.yaw;
+        }
         r.root.position.set(this.x, this.y, this.z);
         r.root.rotation.y = this.rot;
         if (longFall) { r.body.rotation.x = -Math.PI / 2; r.body.position.y = 0.12; } // eases back upright = getting up

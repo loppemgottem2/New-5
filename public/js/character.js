@@ -629,7 +629,7 @@ export function animateRig(rig, dt) {
   if (a.hold) { rsx = -0.75 + sw * amp * 0.2; rex = -0.75; rsz = -0.05; }
   if (rig.held) {
     // held upright normally; during a swing the weapon swings out in line with the arm so it reaches forward
-    let rx = Math.PI / 2;
+    let rx = rig.heldType === 'flashlight' ? 2.95 : Math.PI / 2; // a flashlight points forward like a real one
     if (a.action === 'swing' || a.action === 'axe') {
       const p = a.actionP;
       const k = p < 0.25 ? p / 0.25 : p < 0.72 ? 1 : Math.max(0, 1 - (p - 0.72) / 0.28);

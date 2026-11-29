@@ -217,7 +217,7 @@ export class Game {
   }
 
   sendFull(pid) {
-    const items = [...this.items.values()].map((i) => ({ id: i.id, type: i.type, count: i.count, x: i.x, y: i.y, z: i.z, ry: i.ry, container: i.container, spot: i.spot }));
+    const items = [...this.items.values()].map((i) => ({ id: i.id, type: i.type, count: i.count, x: i.x, y: i.y, z: i.z, ry: i.ry, container: i.container, spot: i.spot, lit: i.lit }));
     this.net.relay(pid, {
       e: 'full', house: this.world.houseSpec, wv: this.wave, ph: this.phase, pt: this.phaseT, cl: this.clearedTotal,
       items, inter: this.world.interStates(), F: this.world.furniture.map((f, i) => this.furnSnap(f, i)),
@@ -433,6 +433,7 @@ export class Game {
     this.phaseT = 7;
     this.bcast({ e: 'house', spec });
     for (const o of this.world.outsideItems) this.hostSpawnItem(o.type, o.x, o.y, o.z, { ry: o.ry });
+    this.spawnIntruders();
     // some lights were left on, some off
     for (const it of this.world.inter.values()) if (it.kind === 'switch' && Math.random() < 0.35) this.hostSetInter(it.id, true);
   }
@@ -457,6 +458,7 @@ export class Game {
       this.me.flashlight = false;
       this.me.pending = null;
       this.me.swing = null;
+      this.me.primed = null;
       this.hud.closeInventory();
       this.renderInv();
     }
@@ -481,6 +483,7 @@ export class Game {
     me.yaw = me.bodyYaw = PLAYER_SPAWN.yaw;
     me.pitch = 0.18;
     me.pending = null;
+    me.primed = null;
     this.hud.showDead(false);
     this.hud.showGameOver(false);
     this.hud.showSpectate(false);
@@ -502,7 +505,7 @@ export class Game {
   newId(prefix) { this.seq++; return `${prefix}${this.myId}_${this.seq}`; }
 
   hostSpawnItem(type, x, y, z, opts = {}) {
-    const it = { id: this.newId('i'), type, count: opts.count || 1, x: +x.toFixed(3), y: +y.toFixed(3), z: +z.toFixed(3), ry: +(opts.ry ?? rand(0, 6.28)).toFixed(2), container: opts.container || null, spot: opts.spot ?? -1 };
+    const it = { id: this.newId('i'), type, count: opts.count || 1, x: +x.toFixed(3), y: +y.toFixed(3), z: +z.toFixed(3), ry: +(opts.ry ?? rand(0, 6.28)).toFixed(2), container: opts.container || null, spot: opts.spot ?? -1, lit: opts.lit ? 1 : 0 };
     this.bcast({ e: 'iadd', it });
     return it.id;
   }
@@ -595,7 +598,13 @@ export class Game {
       }
       case 'gren': {
         const id = this.newId('g');
-        this.bcast({ e: 'gren', id, x: m.x, y: m.y, z: m.z, vx: clamp(m.vx, -25, 25), vy: clamp(m.vy, -25, 25), vz: clamp(m.vz, -25, 25), owner: from, fuse: 2.4 });
+        this.bcast({ e: 'gren', id, x: m.x, y: m.y, z: m.z, vx: clamp(m.vx, -25, 25), vy: clamp(m.vy, -25, 25), vz: clamp(m.vz, -25, 25), owner: from, fuse: clamp(+m.fuse || 0, 0, 3) });
+        break;
+      }
+      case 'toss': {
+        if (!ITEMS[m.type]) return;
+        const id = this.newId('t');
+        this.bcast({ e: 'gren', id, it: m.type, lit: m.lit ? 1 : 0, x: m.x, y: m.y, z: m.z, vx: clamp(m.vx, -25, 25), vy: clamp(m.vy, -25, 25), vz: clamp(m.vz, -25, 25), owner: from, fuse: null });
         break;
       }
       case 'teddy': {
@@ -1061,10 +1070,14 @@ export class Game {
         sfx.swing(def.mat);
         break;
       case 'throw':
-        this.act('grenade');
-        me.cd = 1.0;
-        me.pending = { t: 0.3, kind: 'grenade' };
+        // pull the pin: the safety lever pops off and falls; it goes off in ~2.6s unless you throw it in time
+        if (me.primed) return;
+        me.primed = { t: 2.6, slot: me.sel };
+        me.cd = 0.4;
+        this.act('use');
         sfx.pin();
+        this.dropPinFx();
+        this.hud.toast('Pin pulled! Press THROW before it goes off', 'bad', 1600);
         break;
       case 'heal':
         if (me.hp >= 100) { this.hud.toast('Your health is already full', '', 1500); me.cd = 0.6; return; }
@@ -1105,6 +1118,40 @@ export class Game {
       this.heal(ITEMS[p.type].heal, p.type);
       this.consumeSlot(p.slot);
     }
+  }
+
+  /** Throw whatever is in your hand (a primed grenade keeps its fuse; a lit flashlight stays on). */
+  throwHeld() {
+    const me = this.me;
+    if (me.dead || me.cd > 0.15) return;
+    const slot = me.sel;
+    const st = slot >= 0 ? me.inv[slot] : null;
+    if (!st) { this.hud.toast('Nothing in your hand to throw', '', 1000); return; }
+    const type = st.type;
+    const dir = this.camDir(_v);
+    const ox = me.pos.x + Math.sin(me.bodyYaw) * 0.35, oz = me.pos.z + Math.cos(me.bodyYaw) * 0.35, oy = me.pos.y + 1.55;
+    const sp = type === 'grenade' ? 11 : 10;
+    const v = { vx: +(dir.x * sp + me.vx * 0.5).toFixed(2), vy: +(dir.y * sp + 3).toFixed(2), vz: +(dir.z * sp + me.vz * 0.5).toFixed(2) };
+    const at = { x: +ox.toFixed(2), y: +oy.toFixed(2), z: +oz.toFixed(2) };
+    this.act('grenade');
+    me.cd = 0.6;
+    sfx.swing('soft');
+    if (type === 'grenade' && me.primed) {
+      this.toHost({ a: 'gren', ...at, ...v, fuse: Math.max(0.05, me.primed.t) });
+      me.primed = null;
+    } else {
+      this.toHost({ a: 'toss', type, ...at, ...v, lit: type === 'flashlight' && me.flashlight });
+    }
+    if (type === 'flashlight') me.flashlight = false;
+    this.consumeSlot(slot);
+  }
+
+  dropPinFx() {
+    const me = this.me;
+    const m = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.07, 0.015), new THREE.MeshStandardMaterial({ color: '#b8bcc2', metalness: 0.8, roughness: 0.3 }));
+    m.position.set(me.pos.x + Math.sin(me.bodyYaw) * 0.3, me.pos.y + 1.15, me.pos.z + Math.cos(me.bodyYaw) * 0.3);
+    this.scene.add(m);
+    this.fx.push({ obj: m, t: 0, dur: 4, kind: 'pin', vy: 1.2, vx: rand(-0.6, 0.6), vz: rand(-0.6, 0.6), floor: me.pos.y + 0.01 });
   }
 
   /** Weapon (or fist) hitbox of a rig as a capsule {A, B, r}. */
@@ -1257,9 +1304,25 @@ export class Game {
       this.pushAcc.clear();
     }
     for (const i of this.intruders.values()) {
-      if (!i.alive) continue;
+      if (!i.alive || (i.rig.rag && i.rig.rag.active) || Math.abs(i.y - me.pos.y) > 1.4) continue;
       const ox = p.x - i.x, oz = p.z - i.z, d = Math.hypot(ox, oz), min = 0.58;
       if (d < min && d > 1e-4) { p.x += (ox / d) * (min - d) * 0.7; p.z += (oz / d) * (min - d) * 0.7; }
+    }
+    // ragdolled bodies (knocked down or dead) are solid: you bump into them and nudge them
+    const bodies = [...this.intruders.values()].map((i) => i.rig).concat([...this.remotes.values()].map((r) => r.rig));
+    for (const rig of bodies) {
+      const rg = rig.rag;
+      if (!rg || !rg.active) continue;
+      for (const j of [0, 1, 2, 4, 7, 10, 13]) {
+        const v = rg.p[j];
+        if (v.y < me.pos.y - 0.1 || v.y > me.pos.y + pH) continue;
+        const ox = p.x - v.x, oz = p.z - v.z, d = Math.hypot(ox, oz), min = 0.3 + (j === 0 || j === 1 ? 0.16 : 0.1);
+        if (d >= min || d < 1e-4) continue;
+        const ov = min - d;
+        p.x += (ox / d) * ov * 0.6; p.z += (oz / d) * ov * 0.6;
+        v.x -= (ox / d) * ov * 0.4; v.z -= (oz / d) * ov * 0.4; // the body gets shoved a little
+        rg.sleep = false; rg.still = 0;
+      }
     }
     w.resolveCircle(p, 0.3, me.pos.y, pH);
     me.pos.x = p.x; me.pos.z = p.z;
@@ -1291,6 +1354,21 @@ export class Game {
     }
     // attack
     if ((inp.attackPressed || inp.attack) && !this.hud.inventoryOpen) this.tryAttack();
+    if (inp.throwPressed && !this.hud.inventoryOpen) this.throwHeld();
+    // a primed grenade: goes off in your hand if you hold it too long, or drops if you put it away
+    if (me.primed) {
+      me.primed.t -= dt;
+      const still = me.sel === me.primed.slot && me.inv[me.sel]?.type === 'grenade';
+      if (me.primed.t <= 0 || !still) {
+        const fuse = Math.max(0, me.primed.t);
+        const slot = me.primed.slot;
+        me.primed = null;
+        if (me.inv[slot]?.type === 'grenade') this.consumeSlot(slot);
+        const hx = me.pos.x + Math.sin(me.bodyYaw) * 0.3, hz = me.pos.z + Math.cos(me.bodyYaw) * 0.3;
+        this.toHost({ a: 'gren', x: +hx.toFixed(2), y: +(me.pos.y + 1.1).toFixed(2), z: +hz.toFixed(2), vx: 0, vy: 0, vz: 0, fuse });
+        if (fuse <= 0) this.hud.toast('You held the grenade too long!', 'bad', 1500);
+      }
+    }
   }
 
   sendHeartbeat() {
@@ -1316,7 +1394,7 @@ export class Game {
       if (it.container && !w.isContainerOpen(it.container)) continue;
       const d = Math.hypot(it.x - me.pos.x, it.z - me.pos.z);
       if (d > 1.9 || Math.abs(it.y - me.pos.y) > 1.7) continue;
-      if (w.losBlocked(me.pos.x, me.pos.z, it.x, it.z, 0.95, me.pos.y)) continue;
+      if (w.losBlocked(me.pos.x, me.pos.z, it.x, it.z, 0.95, me.pos.y, it.x, it.z)) continue;
       const def = ITEMS[it.type];
       cands.push({ s: score(it.x, it.y, it.z, d), t: { item: it, name: def.name + (it.count > 1 ? ` x${it.count}` : ''), action: 'Pick up', size: def.size, pos: [it.x, it.y + (it.mesh.userData.height || 0.1) * 0.5 + 0.12, it.z] } });
     }
@@ -1400,9 +1478,11 @@ export class Game {
   // grenades + explosions
   spawnGrenade(e) {
     if (this.grenades.has(e.id)) return;
-    const mesh = makeItemMesh('grenade');
+    const type = e.it || 'grenade';
+    const mesh = makeItemMesh(type);
     this.scene.add(mesh);
-    const g = { id: e.id, x: e.x, y: e.y, z: e.z, vx: e.vx, vy: e.vy, vz: e.vz, fuse: e.fuse || 2.4, mesh, rot: 0, owner: e.owner };
+    const isItem = !!e.it;
+    const g = { id: e.id, x: e.x, y: e.y, z: e.z, vx: e.vx, vy: e.vy, vz: e.vz, fuse: isItem ? null : (e.fuse ?? 2.4), mesh, rot: 0, owner: e.owner, item: isItem ? type : null, lit: !!e.lit, rest: 0, hit: false };
     mesh.position.set(g.x, g.y, g.z);
     this.grenades.set(e.id, g);
   }
@@ -1439,6 +1519,32 @@ export class Game {
     g.rot += sp * dt * 3;
     g.mesh.position.set(g.x, g.y, g.z);
     g.mesh.rotation.set(g.rot, g.rot * 0.3, 0);
+    if (g.item) {
+      // thrown object: hurts an intruder it hits, then lands and becomes a normal item again
+      const spd = Math.hypot(g.vx, g.vy, g.vz);
+      if (this.isHost && !g.hit && spd > 3.5) {
+        const def = ITEMS[g.item];
+        for (const i of this.intruders.values()) {
+          if (!i.alive || Math.hypot(i.x - g.x, i.z - g.z) > 1.5) continue;
+          const part = sphereHitsRig(_v.set(g.x, g.y, g.z), def.hit ? 0.12 : 0.09, i.rig);
+          if (!part) continue;
+          const dmg = Math.round((def.kind === 'melee' ? def.dmg * 0.85 : def.kind === 'throw' ? 12 : 7) * (part === 'head' ? 1.4 : 1));
+          const dl = Math.hypot(g.vx, g.vz) || 1;
+          i.damage(dmg, g.owner, g.x - g.vx / dl, g.z - g.vz / dl, { ix: g.vx / dl, iz: g.vz / dl, part, knock: def.knock || 0.1 });
+          this.hostFx('imp_' + (def.mat || 'fist'), i.x, i.z);
+          g.hit = true;
+          g.vx *= -0.25; g.vz *= -0.25;
+          break;
+        }
+      }
+      const ground = this.world.groundAt(g.x, g.z, 0.07, g.y + 0.05);
+      g.rest = spd < 0.4 && g.y <= ground + 0.02 ? g.rest + dt : 0;
+      if (this.isHost && g.rest > 0.25) {
+        this.bcast({ e: 'boom', id: g.id, land: 1 });
+        this.hostSpawnItem(g.item, g.x, ground + 0.02, g.z, { lit: g.lit });
+      } else if (!this.isHost && g.rest > 3) { this.scene.remove(g.mesh); this.grenades.delete(g.id); }
+      return;
+    }
     if (this.isHost && g.fuse <= 0) {
       this.bcast({ e: 'boom', id: g.id, x: +g.x.toFixed(2), y: +g.y.toFixed(2), z: +g.z.toFixed(2), owner: g.owner });
     } else if (!this.isHost && g.fuse < -2) {
@@ -1449,6 +1555,7 @@ export class Game {
   onBoom(e) {
     const g = this.grenades.get(e.id);
     if (g) { this.scene.remove(g.mesh); this.grenades.delete(e.id); }
+    if (e.land) return; // a thrown item came to rest (no explosion)
     const w = this.world;
     const R = 5.2;
     this.spawnExplosionFx(e.x, e.y, e.z);
@@ -1519,6 +1626,12 @@ export class Game {
         f.obj.scale.setScalar(f.obj.scale.x + dt * (f.fire ? 1.5 : 1.0));
         f.obj.material.opacity = (f.fire ? 0.9 : 0.7) * (1 - k);
       } else if (f.kind === 'scorch') f.obj.material.opacity = 0.55 * Math.min(1, (1 - k) * 3);
+      else if (f.kind === 'pin') {
+        f.vy -= 12 * dt;
+        f.obj.position.x += f.vx * dt; f.obj.position.y += f.vy * dt; f.obj.position.z += f.vz * dt;
+        f.obj.rotation.x += dt * 9; f.obj.rotation.z += dt * 6;
+        if (f.obj.position.y < f.floor) { f.obj.position.y = f.floor; f.vy = -f.vy * 0.3; f.vx *= 0.5; f.vz *= 0.5; }
+      }
     }
   }
 
@@ -1601,6 +1714,8 @@ export class Game {
     const inside = this.world.isInside(cp.x, cp.z) && cp.y < HOUSE.top;
     this.world.hemi.intensity = damp(this.world.hemi.intensity, inside ? this.world.hemiIn : this.world.hemiOut, 4, dt);
     setAmbience(this.world.timeOfDay || 'sunset', inside);
+    this.applyCulling();
+    this.updateDropLight();
     this.updateHUD(dt);
   }
 
@@ -1739,6 +1854,37 @@ export class Game {
     cam.lookAt(cx + dir.x, cy + dir.y, cz + dir.z);
   }
 
+  /** A flashlight that was thrown while on keeps shining wherever it lies. */
+  updateDropLight() {
+    const L = this.world.dropLight;
+    let src = null;
+    for (const g of this.grenades.values()) if (g.item === 'flashlight' && g.lit) src = g.mesh;
+    if (!src) for (const it of this.items.values()) if (it.type === 'flashlight' && it.lit && it.mesh.visible) { src = it.mesh.children[0] || it.mesh; break; }
+    if (!src) { L.intensity = 0; return; }
+    src.updateMatrixWorld(true);
+    const a = src.localToWorld(_v3.set(0, 0.2, 0)), b = src.localToWorld(_v4.set(0, 1.2, 0));
+    L.position.copy(a);
+    L.target.position.copy(b);
+    L.intensity = 30;
+  }
+
+  /** Hide rooms (and what's in them) that can't be seen from the camera; they come back the moment they can. */
+  applyCulling() {
+    const w = this.world, cp = this.camera.position;
+    const vis = w.visibleRooms(cp.x, cp.y, cp.z);
+    const seen = (x, y, z) => { if (!vis) return true; const r = w.roomAt(x, z, y + 0.3); return !r || vis.has(r); };
+    for (const m of w.roomMeshes || []) m.visible = !vis || vis.has(m.userData.room);
+    for (const f of w.furniture) f.mesh.visible = f.state !== 'rest' || seen(f.x, f.y, f.z);
+    for (const it of this.items.values()) if (it.mesh.visible) it.mesh.visible = seen(it.x, it.y, it.z);
+    for (const i of this.intruders.values()) {
+      const rg = i.rig.rag;
+      const p = rg && rg.active ? rg.p[0] : i;
+      i.rig.root.visible = seen(p.x, (p.y || 0) - (rg && rg.active ? 0.5 : 0), p.z);
+    }
+    for (const r of this.remotes.values()) if (r.rig.root.visible) r.rig.root.visible = seen(r.x, r.y, r.z);
+    this.cullStats = vis ? vis.size : -1;
+  }
+
   project(x, y, z) {
     _v2.set(x, y, z).project(this.camera);
     if (_v2.z > 1 || _v2.z < -1) return null;
@@ -1756,7 +1902,7 @@ export class Game {
     for (const i of this.intruders.values()) if (i.alive) alive++;
     if (this.gotFull || this.isHost) {
       const t = Math.max(0, Math.ceil(this.phaseT));
-      if (this.phase === 'intro') hud.setWave(HOUSE.name, `Something's not right... (${t})`);
+      if (this.phase === 'intro' || this.phase === 'active') hud.setWave(HOUSE.name, '');
       else if (this.phase === 'active') hud.setWave(HOUSE.name, '');
       else if (this.phase === 'won') hud.setWave('House cleared!', `Moving to a new house in ${t}s`);
       else hud.setWave('Everyone got knocked out', `New house in ${t}s`);

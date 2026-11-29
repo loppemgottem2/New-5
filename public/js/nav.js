@@ -28,6 +28,7 @@ export class NavGrid {
     // border cells are blocked
     for (let i = 0; i < this.w; i++) { this.blocked[i] = 1; this.blocked[(this.h - 1) * this.w + i] = 1; }
     for (let j = 0; j < this.h; j++) { this.blocked[j * this.w] = 1; this.blocked[j * this.w + this.w - 1] = 1; }
+    this.dyn = new Uint8Array(this.w * this.h); // live obstacles (open door panels)
     this.g = new Float32Array(this.w * this.h);
     this.came = new Int32Array(this.w * this.h);
     this.stamp = new Uint32Array(this.w * this.h);
@@ -39,7 +40,25 @@ export class NavGrid {
   cx(i) { return this.b.x0 + (i + 0.5) * this.cell; }
   cz(j) { return this.b.z0 + (j + 0.5) * this.cell; }
   inBounds(i, j) { return i >= 0 && j >= 0 && i < this.w && j < this.h; }
-  free(i, j) { return this.inBounds(i, j) && !this.blocked[j * this.w + i]; }
+  free(i, j) { return this.inBounds(i, j) && !this.blocked[j * this.w + i] && !this.dyn[j * this.w + i]; }
+
+  /** Replace the live obstacles with these segments [{ax,az,bx,bz}], inflated by clearance. */
+  setDynamicSegments(segs, clearance) {
+    this.dyn.fill(0);
+    for (const s of segs) {
+      const x0 = Math.min(s.ax, s.bx) - clearance, x1 = Math.max(s.ax, s.bx) + clearance;
+      const z0 = Math.min(s.az, s.bz) - clearance, z1 = Math.max(s.az, s.bz) + clearance;
+      const ex = s.bx - s.ax, ez = s.bz - s.az, L2 = ex * ex + ez * ez || 1;
+      for (let j = Math.max(0, this.cj(z0)); j <= Math.min(this.h - 1, this.cj(z1)); j++) {
+        for (let i = Math.max(0, this.ci(x0)); i <= Math.min(this.w - 1, this.ci(x1)); i++) {
+          const px = this.cx(i), pz = this.cz(j);
+          let t = ((px - s.ax) * ex + (pz - s.az) * ez) / L2;
+          t = t < 0 ? 0 : t > 1 ? 1 : t;
+          if (Math.hypot(px - (s.ax + ex * t), pz - (s.az + ez * t)) < clearance) this.dyn[j * this.w + i] = 1;
+        }
+      }
+    }
+  }
   isFreeWorld(x, z) { return this.free(this.ci(x), this.cj(z)); }
 
   /** Nearest free cell to (i, j) via expanding rings. */

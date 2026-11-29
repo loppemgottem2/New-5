@@ -114,28 +114,48 @@ export function updateRagdoll(rig, dt) {
   if (!rg || !rg.active) return false;
   rg.t += dt;
   if (rg.dur >= 0 && rg.t >= rg.dur) return false;
+  if (rg.sleep) return true; // resting: keep the pose, no work
   rg.acc += Math.min(dt, 0.1);
   const h = 1 / 60;
-  while (rg.acc >= h) { stepRagdoll(rg, h); rg.acc -= h; }
+  let n = 0;
+  while (rg.acc >= h && n < 4) { stepRagdoll(rg, h); rg.acc -= h; n++; }
+  if (n === 4) rg.acc = 0; // never spiral into catching up on slow frames
   poseFromRagdoll(rig);
   return true;
+}
+
+import { circleRect, segRectT, circleOverlapsRect } from './util.js';
+
+/** Only the walls/furniture near the body (refreshed now and then), not the whole house. */
+function nearRects(rg) {
+  const c = rg.p[0];
+  if (rg.near && Math.hypot(c.x - rg.nearAt.x, c.z - rg.nearAt.z) < 1.2) return rg.near;
+  rg.nearAt = { x: c.x, z: c.z };
+  rg.near = rg.world.rects.filter((r) => !r.door && r.x1 > c.x - 3 && r.x0 < c.x + 3 && r.z1 > c.z - 3 && r.z0 < c.z + 3);
+  return rg.near;
 }
 
 function stepRagdoll(rg, h) {
   const { p, prev, world } = rg;
   const g = -14 * h * h;
+  const near = world ? nearRects(rg) : [];
+  let motion = 0;
   for (let i = 0; i < p.length; i++) {
     const v = p[i], o = prev[i];
     let vx = (v.x - o.x) * 0.985, vy = (v.y - o.y) * 0.985, vz = (v.z - o.z) * 0.985;
     // cap speed so nothing tunnels through walls or floors
     const sp = Math.hypot(vx, vy, vz), cap = 0.12;
     if (sp > cap) { vx *= cap / sp; vy *= cap / sp; vz *= cap / sp; }
+    motion = Math.max(motion, sp);
     o.copy(v);
     v.x += vx; v.y += vy + g; v.z += vz;
     // a joint may not cross a wall
-    if (world && world.losBlocked(o.x, o.z, v.x, v.z, v.y, 0)) { v.x = o.x; v.z = o.z; }
+    for (const r of near) {
+      if (!r.active || r.h < v.y || r.y0 > v.y) continue;
+      if (segRectT(o.x, o.z, v.x, v.z, r) >= 0) { v.x = o.x; v.z = o.z; break; }
+    }
   }
-  for (let it = 0; it < 8; it++) {
+  for (let it = 0; it < 6; it++) {
     for (const [a, b, len] of rg.cons) {
       const pa = p[a], pb = p[b];
       _a.subVectors(pb, pa);
@@ -149,35 +169,47 @@ function stepRagdoll(rg, h) {
       const d = _a.length() || 1e-6;
       if (d < min) { const k = ((d - min) / d) * 0.5; pa.addScaledVector(_a, k); pb.addScaledVector(_a, -k); }
     }
-    // limbs can't pass through each other
-    for (let a = 0; a < p.length; a++) {
-      for (let b = a + 1; b < p.length; b++) {
-        if (LINKED.has(`${a}_${b}`)) continue;
-        const min = (RADII[a] + RADII[b]) * 0.85;
-        _a.subVectors(p[b], p[a]);
-        const d = _a.length();
-        if (d < min && d > 1e-6) { const k = ((d - min) / d) * 0.5; p[a].addScaledVector(_a, k); p[b].addScaledVector(_a, -k); }
+    if (it % 2 === 0) {
+      // limbs can't pass through each other
+      for (let a = 0; a < p.length; a++) {
+        for (let b = a + 1; b < p.length; b++) {
+          if (LINKED.has(`${a}_${b}`)) continue;
+          const min = (RADII[a] + RADII[b]) * 0.85;
+          _a.subVectors(p[b], p[a]);
+          const d = _a.length();
+          if (d < min && d > 1e-6) { const k = ((d - min) / d) * 0.5; p[a].addScaledVector(_a, k); p[b].addScaledVector(_a, -k); }
+        }
       }
     }
-    // world: floor, walls, ceiling
-    for (let i = 0; i < p.length; i++) {
-      const v = p[i], r = RADII[i];
-      if (world) {
-        const pt = { x: v.x, z: v.z };
-        world.resolveCircle(pt, r, v.y - r + 0.05);
-        v.x = pt.x; v.z = pt.z;
-        const gy = world.groundAt(v.x, v.z, r, v.y - r + 0.25) + r;
-        if (v.y < gy) {
-          v.y = gy;
-          const o = prev[i];
-          o.x = v.x - (v.x - o.x) * 0.6; o.z = v.z - (v.z - o.z) * 0.6; // ground friction
-        }
-        const cy = world.ceilAt(v.x, v.z, v.y - 0.5) - r;
-        if (v.y > cy) v.y = cy;
-        if (v.y < rg.minY + r) v.y = rg.minY + r;
-      } else if (v.y < r) v.y = r;
-    }
   }
+  // world: walls, floor/furniture tops, ceiling (once per step, nearby rects only)
+  for (let i = 0; i < p.length; i++) {
+    const v = p[i], r = RADII[i];
+    if (!world) { if (v.y < r) v.y = r; continue; }
+    const feet = v.y - r;
+    let gy = 0;
+    for (const rc of near) {
+      if (!rc.active) continue;
+      if (rc.h > feet + 0.3 && rc.y0 < feet + r * 2) {
+        const push = circleRect(v.x, v.z, r, rc);
+        if (push) { v.x += push[0]; v.z += push[1]; }
+      } else if (rc.h <= feet + 0.3 && rc.h > gy && rc.h < 90 && circleOverlapsRect(v.x, v.z, r * 0.6, rc)) gy = rc.h;
+    }
+    const pt = { x: v.x, z: v.z };
+    world.doorPush(pt, r, feet, feet + r * 2);
+    v.x = pt.x; v.z = pt.z;
+    gy = Math.max(gy, rg.minY) + r;
+    if (v.y < gy) {
+      v.y = gy;
+      const o = prev[i];
+      o.x = v.x - (v.x - o.x) * 0.6; o.z = v.z - (v.z - o.z) * 0.6; // ground friction
+    }
+    const cy = world.ceilAt(v.x, v.z, v.y - 0.5) - r;
+    if (v.y > cy) v.y = cy;
+  }
+  // a body that has come to rest goes to sleep (costs nothing until something touches it)
+  rg.still = motion < 0.004 ? (rg.still || 0) + h : 0;
+  if (rg.still > 0.6) rg.sleep = true;
 }
 
 function basis(xAxis, yAxis, zAxis, pos) {
