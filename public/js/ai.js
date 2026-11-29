@@ -312,8 +312,11 @@ export class Intruder {
     this.kz += dirz * kb;
     if (!hit) this.game.hostFx('hit', this.x, this.z);
     const blast = hit && hit.blast;
-    const force = Math.min(4, 1.2 + amount / 15) * (blast ? 1.6 : 1); // gentle, no flinging
-    this.lastImpulse = { x: dirx * force, y: blast ? force * 0.5 : 0.6, z: dirz * force, part: hit?.part || 'torso' };
+    // heavier weapons and harder hits send them further (knock = how heavy the weapon is)
+    const heavy = hit ? hit.knock || 0 : 0;
+    // long weapons (broom, shovel, rake) have extra leverage
+    const force = Math.min(9.5, 1.6 + amount / 20 + heavy * 9 + (hit && hit.len ? hit.len * 2.2 : 0)) * (blast ? 1.4 : 1);
+    this.lastImpulse = { x: dirx * force, y: blast ? force * 0.5 : 0.8 + force * 0.22, z: dirz * force, part: hit?.part || 'torso' };
     if (this.hp <= 0) {
       this.hp = 0;
       this.die(fromId);
@@ -323,7 +326,8 @@ export class Intruder {
     if (hit && this.downT <= 0) {
       const knockChance = blast ? 0.9 : (hit.knock || 0) * (0.6 + amount / 40);
       const down = Math.random() < knockChance;
-      const dur = down ? rand(1.1, 1.8) : rand(0.14, 0.24);
+      // a strong hit keeps them limp long enough to actually fly back
+      const dur = down ? rand(1.1, 1.8) : Math.min(0.9, 0.14 + force * 0.07);
       this.game.bcast({ e: 'rag', id: this.id, ix: +this.lastImpulse.x.toFixed(2), iy: +this.lastImpulse.y.toFixed(2), iz: +this.lastImpulse.z.toFixed(2), dur: +dur.toFixed(2), part: this.lastImpulse.part });
       this.downT = dur + (down ? 0.5 : 0.1);
       this.dropFurniture();

@@ -587,7 +587,7 @@ export class Game {
         const i = this.intruders.get(m.id);
         if (!i || !i.alive) return;
         const dmg = clamp(+m.dmg || 0, 0, 80);
-        i.damage(dmg, from, +m.x || 0, +m.z || 0, { ix: +m.ix || 0, iz: +m.iz || 0, part: m.part, knock: clamp(+m.knock || 0, 0, 1) });
+        i.damage(dmg, from, +m.x || 0, +m.z || 0, { ix: +m.ix || 0, iz: +m.iz || 0, part: m.part, knock: clamp(+m.knock || 0, 0, 1), len: clamp(+m.len || 0, 0, 1.5) });
         if (this.online) this.bcast({ e: 'fx', k: 'imp_' + (m.mat || 'fist'), x: +i.x.toFixed(1), z: +i.z.toFixed(1), from });
         break;
       }
@@ -1213,7 +1213,7 @@ export class Game {
       sw.hits.add(i.id);
       const dmg = Math.round(sw.def.dmg * (PART_MUL[part] || 1));
       const dx = i.x - me.pos.x, dz = i.z - me.pos.z, d = Math.hypot(dx, dz) || 1;
-      this.toHost({ a: 'hit', id: i.id, dmg, x: +me.pos.x.toFixed(2), z: +me.pos.z.toFixed(2), part, knock: sw.def.knock || 0, ix: +(dx / d).toFixed(2), iz: +(dz / d).toFixed(2), mat: sw.def.mat || 'fist' });
+      this.toHost({ a: 'hit', id: i.id, dmg, x: +me.pos.x.toFixed(2), z: +me.pos.z.toFixed(2), part, knock: sw.def.knock || 0, len: sw.def.hit ? sw.def.hit.len : 0, ix: +(dx / d).toFixed(2), iz: +(dz / d).toFixed(2), mat: sw.def.mat || 'fist' });
       sfx.impact(sw.def.mat || 'fist', 0, part);
       if (!this.isHost) flashRig(i.rig);
       this.shake = Math.max(this.shake, 0.18);

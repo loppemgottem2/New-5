@@ -144,7 +144,7 @@ function stepRagdoll(rg, h) {
     const v = p[i], o = prev[i];
     let vx = (v.x - o.x) * 0.985, vy = (v.y - o.y) * 0.985, vz = (v.z - o.z) * 0.985;
     // cap speed so nothing tunnels through walls or floors
-    const sp = Math.hypot(vx, vy, vz), cap = 0.12;
+    const sp = Math.hypot(vx, vy, vz), cap = 0.16;
     if (sp > cap) { vx *= cap / sp; vy *= cap / sp; vz *= cap / sp; }
     motion = Math.max(motion, sp);
     o.copy(v);
