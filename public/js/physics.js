@@ -98,7 +98,9 @@ export function startRagdoll(rig, world, impulse = { x: 0, y: 0, z: 0 }, dur = -
     prev[i].x -= impulse.x * k * dt; prev[i].y -= impulse.y * k * dt; prev[i].z -= impulse.z * k * dt;
   });
   const cons = [...BONES, ...BRACES].map(([a, b]) => [a, b, p[a].distanceTo(p[b])]);
-  rig.rag = { active: true, p, prev, cons, world, t: 0, dur, acc: 0, rest: rig.rag?.rest || saveRest(rig) };
+  // never sink below the floor the body started on
+  const minY = world ? world.groundAt(p[0].x, p[0].z, 0.3, Math.min(p[11].y, p[14].y) + 0.3) : 0;
+  rig.rag = { active: true, p, prev, cons, world, t: 0, dur, acc: 0, minY, rest: rig.rag?.rest || saveRest(rig) };
 }
 
 function saveRest(rig) {
@@ -124,9 +126,14 @@ function stepRagdoll(rg, h) {
   const g = -14 * h * h;
   for (let i = 0; i < p.length; i++) {
     const v = p[i], o = prev[i];
-    const vx = (v.x - o.x) * 0.985, vy = (v.y - o.y) * 0.985, vz = (v.z - o.z) * 0.985;
+    let vx = (v.x - o.x) * 0.985, vy = (v.y - o.y) * 0.985, vz = (v.z - o.z) * 0.985;
+    // cap speed so nothing tunnels through walls or floors
+    const sp = Math.hypot(vx, vy, vz), cap = 0.12;
+    if (sp > cap) { vx *= cap / sp; vy *= cap / sp; vz *= cap / sp; }
     o.copy(v);
     v.x += vx; v.y += vy + g; v.z += vz;
+    // a joint may not cross a wall
+    if (world && world.losBlocked(o.x, o.z, v.x, v.z, v.y, 0)) { v.x = o.x; v.z = o.z; }
   }
   for (let it = 0; it < 8; it++) {
     for (const [a, b, len] of rg.cons) {
@@ -167,6 +174,7 @@ function stepRagdoll(rg, h) {
         }
         const cy = world.ceilAt(v.x, v.z, v.y - 0.5) - r;
         if (v.y > cy) v.y = cy;
+        if (v.y < rg.minY + r) v.y = rg.minY + r;
       } else if (v.y < r) v.y = r;
     }
   }

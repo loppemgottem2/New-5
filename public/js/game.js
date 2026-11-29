@@ -327,11 +327,7 @@ export class Game {
       case 'say': {
         if (!host) return;
         this.hud.bubble(e.id, e.t, 3.2);
-        const si = this.intruders.get(e.id);
-        if (si && !this.me.spec) {
-          const d = Math.hypot(si.x - this.me.pos.x, si.z - this.me.pos.z) + Math.abs(si.y - this.me.pos.y) * 2;
-          speak(si.type, si.id, e.t, d, si.rig.look.body === 'f');
-        }
+
         break;
       }
       case 'fx': {
@@ -1108,8 +1104,8 @@ export class Game {
       return { A: rig.held.localToWorld(new THREE.Vector3(0, def.hit.from, 0)), B: rig.held.localToWorld(new THREE.Vector3(0, def.hit.len, 0)), r: def.hit.r };
     }
     const A = rig.handR.localToWorld(new THREE.Vector3(0, 0.02, 0));
-    const B = rig.handR.localToWorld(new THREE.Vector3(0, -0.05, 0.01));
-    return { A, B, r: 0.065 };
+    const B = rig.handR.localToWorld(new THREE.Vector3(0, -0.07, 0.01));
+    return { A, B, r: 0.085 };
   }
 
   /** Check the local player's swing against intruder limbs every frame of the strike window. */
@@ -1622,6 +1618,7 @@ export class Game {
     setHeld(rig, held, makeItemMesh);
     setFirstPerson(rig, !!this.fpView && !me.dead);
     animateRig(rig, dt);
+    this.aimStrike(rig);
     // flashlight
     const spot = this.world.spot;
     if (me.flashlight && held === 'flashlight' && !me.dead) {
@@ -1631,6 +1628,49 @@ export class Game {
       const d = this.camDir(_v);
       spot.target.position.set(spot.position.x + d.x * 10, spot.position.y + d.y * 10, spot.position.z + d.z * 10);
     } else spot.intensity = 0;
+  }
+
+  /**
+   * During the strike, point the right arm (and weapon) at the center of the screen at full reach:
+   * the punch goes straight to it, a swing sweeps across and passes right through it.
+   */
+  aimStrike(rig) {
+    const a = rig.anim, me = this.me;
+    if (!a.action || (a.action !== 'swing' && a.action !== 'punch') || me.dead) return;
+    const p = a.actionP;
+    const punch = a.action === 'punch';
+    const [p0, p1, pk] = punch ? [0.08, 0.75, 0.38] : [0.22, 0.78, 0.48];
+    if (p < p0 || p > p1) return;
+    const w = p < pk ? (p - p0) / (pk - p0) : 1 - (p - pk) / (p1 - pk);
+    const weight = Math.min(1, (w * w * (3 - 2 * w)) * 1.4);
+    const sh = rig.arms[1].shoulder;
+    rig.root.updateMatrixWorld(true);
+    const shW = sh.getWorldPosition(_v3);
+    // the point at the center of the screen, about an arm + weapon length past the shoulder
+    const def = this.heldType() ? ITEMS[this.heldType()] : FIST;
+    const reach = 0.6 + (def.hit ? def.hit.len * 0.75 : 0.12);
+    const dir = this.camDir(_v4);
+    // don't aim behind the body (the body no longer turns when you attack)
+    const fy = rig.root.rotation.y;
+    let yaw = Math.atan2(dir.x, dir.z), dy = Math.atan2(Math.sin(yaw - fy), Math.cos(yaw - fy));
+    dy = clamp(dy, -1.1, 1.1);
+    // swing: sweep from right to left through the center
+    if (!punch) dy += -0.75 + 1.3 * ((p - p0) / (p1 - p0));
+    yaw = fy + dy;
+    // the screen center is on your eye line: aim at the point on that line about one reach in front of you
+    const eye = rig.head.localToWorld(new THREE.Vector3(0, 0.125, 0.07));
+    const hz = Math.sqrt(Math.max(0, 1 - dir.y * dir.y));
+    const t = reach + 0.1;
+    const tgt = new THREE.Vector3(eye.x + Math.sin(yaw) * hz * t, eye.y + dir.y * t, eye.z + Math.cos(yaw) * hz * t);
+    // direction in the shoulder's parent (spine) space -> shoulder rotation
+    const local = sh.parent.worldToLocal(tgt.clone()).sub(sh.position).normalize();
+    const rz = Math.asin(clamp(local.x, -1, 1));
+    const rx = Math.atan2(-local.z, -local.y);
+    sh.rotation.x += (rx - sh.rotation.x) * weight;
+    sh.rotation.z += (rz - sh.rotation.z) * weight;
+    rig.arms[1].elbow.rotation.x *= 1 - weight; // arm locks out at contact
+    if (rig.held) rig.held.rotation.x += (2.95 - rig.held.rotation.x) * weight; // weapon in line with the arm
+    rig.root.updateMatrixWorld(true);
   }
 
   updateCamera(dt) {

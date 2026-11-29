@@ -559,7 +559,7 @@ export function setHeld(rig, type, makeMesh) {
 
 /** Briefly flash the character red when damaged. */
 export function flashRig(rig) {
-  rig.flash = 1;
+  // no red hit flash
 }
 
 const ACTION_DUR = { swing: 0.45, punch: 0.35, throw: 0.55, grenade: 0.6, use: 0.9, lift: 0.6, axe: 0.55, give: 0.6, wave: 1.2 };

@@ -311,8 +311,8 @@ export class Intruder {
     this.kz += dirz * kb;
     if (!hit) this.game.hostFx('hit', this.x, this.z);
     const blast = hit && hit.blast;
-    const force = Math.min(9, 2 + amount / 6) * (blast ? 1.8 : 1);
-    this.lastImpulse = { x: dirx * force, y: blast ? force * 0.6 : 1.2, z: dirz * force, part: hit?.part || 'torso' };
+    const force = Math.min(4, 1.2 + amount / 15) * (blast ? 1.6 : 1); // gentle, no flinging
+    this.lastImpulse = { x: dirx * force, y: blast ? force * 0.5 : 0.6, z: dirz * force, part: hit?.part || 'torso' };
     if (this.hp <= 0) {
       this.hp = 0;
       this.die(fromId);
@@ -322,9 +322,9 @@ export class Intruder {
     if (hit && this.downT <= 0) {
       const knockChance = blast ? 0.9 : (hit.knock || 0) * (0.6 + amount / 40);
       const down = Math.random() < knockChance;
-      const dur = down ? rand(2.0, 3.4) : rand(0.28, 0.45);
+      const dur = down ? rand(1.1, 1.8) : rand(0.14, 0.24);
       this.game.bcast({ e: 'rag', id: this.id, ix: +this.lastImpulse.x.toFixed(2), iy: +this.lastImpulse.y.toFixed(2), iz: +this.lastImpulse.z.toFixed(2), dur: +dur.toFixed(2), part: this.lastImpulse.part });
-      this.downT = dur + (down ? 0.9 : 0.25);
+      this.downT = dur + (down ? 0.5 : 0.1);
       this.dropFurniture();
       this.strike = null;
     }
@@ -1072,7 +1072,7 @@ export class Intruder {
 
   startRag(ix, iy, iz, dur, part) {
     startRagdoll(this.rig, this.game.world, { x: ix, y: iy, z: iz }, dur, part);
-    if (dur >= 0) this.downT = Math.max(this.downT || 0, dur + 0.25);
+    if (dur >= 0) this.downT = Math.max(this.downT || 0, dur + 0.1);
   }
 
   /** Host: an intruder's swing must actually touch a player's limb. */
