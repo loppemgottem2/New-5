@@ -678,7 +678,6 @@ export function animateRig(rig, dt) {
         const e = p < 0.38 ? Math.sin((p / 0.38) * Math.PI / 2) : 1 - (p - 0.38) / 0.62;
         rsx = -0.55 - e * 1.05; rsz = -0.05 + e * 0.38; rex = -1.7 + e * 1.68;
         spineY = e * 0.5; spineX += e * 0.12;
-        lsx = -0.9; lex = -1.8; lsz = 0.25; // guard hand up
         break;
       }
       case 'throw': {
