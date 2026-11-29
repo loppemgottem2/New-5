@@ -7,6 +7,7 @@ let white = null, brown = null;
 let amb = null;
 
 export function initAudio() {
+  import('./voice.js').then((m) => m.unlockVoice()).catch(() => {});
   if (ctx) { if (ctx.state === 'suspended') ctx.resume(); return; }
   try {
     ctx = new (window.AudioContext || window.webkitAudioContext)();
@@ -297,22 +298,12 @@ function startAmbience() {
 }
 function ambienceTick() {
   if (!ctx || !amb || ctx.state !== 'running') return;
-  const outdoorMul = amb.indoor ? 0.35 : 1;
-  if (amb.tod === 'midnight' || amb.tod === 'sunset') {
-    // crickets: short trilled chirps around 4.5 kHz
-    if (Math.random() < (amb.tod === 'midnight' ? 0.9 : 0.35)) {
-      const d = out(0.5 * outdoorMul, 0, 0.4);
-      const f = 4200 + Math.random() * 700, t = Math.random() * 0.3;
-      for (let k = 0; k < 3; k++) tone({ t: t + k * 0.055, f, dur: 0.035, gain: 0.012, attack: 0.005, dest: d });
-    }
-  }
-  if (amb.tod === 'day' || amb.tod === 'sunset') {
-    // birds: quick chirps and short warbles
-    if (Math.random() < (amb.tod === 'day' ? 0.22 : 0.06)) {
-      const d = out(0.5 * outdoorMul, 0, 0.5);
-      const base = 2400 + Math.random() * 1600, n = 1 + Math.floor(Math.random() * 4), t = Math.random() * 0.3;
-      for (let k = 0; k < n; k++) tone({ t: t + k * 0.11, f: base * (1 + Math.random() * 0.3), f2: base * (0.7 + Math.random() * 0.6), dur: 0.08, gain: 0.014, attack: 0.01, dest: d });
-    }
+  // birds only during the day: quick chirps and short warbles (no crickets)
+  if (amb.tod !== 'day') return;
+  if (Math.random() < 0.2) {
+    const d = out(0.5 * (amb.indoor ? 0.35 : 1), 0, 0.5);
+    const base = 2200 + Math.random() * 1500, n = 1 + Math.floor(Math.random() * 4), t = Math.random() * 0.3;
+    for (let k = 0; k < n; k++) tone({ t: t + k * 0.12, f: base * (1 + Math.random() * 0.25), f2: base * (0.75 + Math.random() * 0.5), dur: 0.09, gain: 0.012, attack: 0.012, dest: d });
   }
 }
 /** Call often: time of day + whether the listener is indoors. */

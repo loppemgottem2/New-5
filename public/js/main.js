@@ -7,6 +7,7 @@ import { HUD } from './ui.js';
 import { Game } from './game.js';
 import { createNet } from './net.js';
 import { initAudio, setVolume, sfx, setAmbience } from './audio.js';
+import { unlockVoice, setVoiceVolume } from './voice.js';
 import { pick } from './util.js';
 
 const $ = (id) => document.getElementById(id);
@@ -81,6 +82,7 @@ async function boot() {
   hud.onMenu = () => exitToMenu();
   window.__hoi = { game, world, hud, scene, camera };
   setVolume(settings.volume);
+  setVoiceVolume(settings.volume);
   world.setTimeOfDay(settings.time);
   setupMenuActors();
   progress(85, 'Compiling shaders...');
@@ -289,7 +291,7 @@ function bindSettings() {
   sens.value = settings.sens; vol.value = settings.volume;
   const upd = () => { $('set-sens-v').textContent = Number(settings.sens).toFixed(1); $('set-vol-v').textContent = Math.round(settings.volume * 100); };
   sens.addEventListener('input', () => { settings.sens = Number(sens.value); upd(); saveSettings(); });
-  vol.addEventListener('input', () => { settings.volume = Number(vol.value); setVolume(settings.volume); upd(); saveSettings(); });
+  vol.addEventListener('input', () => { settings.volume = Number(vol.value); setVolume(settings.volume); setVoiceVolume(settings.volume); upd(); saveSettings(); });
   upd();
   for (const [id, key] of [['set-invert', 'invert'], ['set-vibrate', 'vibrate'], ['set-fps', 'fps']]) {
     const el = $(id);

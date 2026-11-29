@@ -234,8 +234,9 @@ export function stopRagdoll(rig) {
   const res = { x: p[0].x, y: Math.min(p[11].y, p[14].y) - 0.06, z: p[0].z, yaw: 0 };
   const left = new THREE.Vector3().subVectors(p[9], p[12]);
   res.yaw = Math.atan2(-left.z, left.x); // facing direction from the hip line
-  for (const { o, pos } of rg.rest) { o.position.copy(pos); }
-  // keep current limb rotations so the animation eases back from the fallen pose
+  // put every bone back exactly as built: rest offsets, no leftover twist, no squash
+  for (const { o, pos } of rg.rest) { o.position.copy(pos); o.quaternion.identity(); o.scale.set(1, 1, 1); }
+  rig.root.updateMatrixWorld(true);
   rig.rag = { active: false, rest: rg.rest };
   return res;
 }

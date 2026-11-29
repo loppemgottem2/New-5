@@ -142,12 +142,12 @@ export function buildHumanoid(lookIn = {}) {
   // ----- pelvis + torso
   const pelvis = mesh(cap(0.14, 0.06), look.top === 'dress' ? mats.top : mats.pants, hips, 0, 0.02, 0);
   pelvis.scale.set(female ? 1.22 : 1.15, 0.75, 0.78);
-  fpHide.push(pelvis);
+
   if (look.pants === 'skirt' || look.top === 'dress') {
     const skirtLen = look.top === 'dress' ? 0.5 : 0.36;
     const skirt = mesh(new THREE.CylinderGeometry(0.17, 0.27, skirtLen, 16, 1), look.top === 'dress' ? mats.top : mats.pants, hips, 0, 0.04 - skirtLen / 2, 0);
     skirt.scale.z = 0.85;
-    fpHide.push(skirt);
+
   }
 
   const spine = new THREE.Group();
@@ -488,14 +488,11 @@ export function buildHumanoid(lookIn = {}) {
     shoulder.position.set(s * (female ? 0.19 : 0.205), 0.44, 0);
     spine.add(shoulder);
     const upperMat = look.top === 'tank' ? mats.skin : mats.top;
-    const sc = mesh(sph(0.058, 12, 10), upperMat, shoulder, 0, -0.005, 0);
-    fpHide.push(sc);
+    mesh(sph(0.058, 12, 10), upperMat, shoulder, 0, -0.005, 0);
     const upper = mesh(cap(0.047, 0.19), upperMat, shoulder, 0, -0.13, 0);
-    fpHide.push(upper);
     if (!longSleeve && look.top !== 'tank') {
       // short sleeve: skin below sleeve
-      const bare = mesh(cap(0.043, 0.08), mats.skin, shoulder, 0, -0.2, 0);
-      fpHide.push(bare);
+      mesh(cap(0.043, 0.08), mats.skin, shoulder, 0, -0.2, 0);
       upper.scale.y = 0.62;
       upper.position.y = -0.09;
     }
@@ -601,10 +598,13 @@ export function animateRig(rig, dt) {
   let rk = Math.max(0, Math.cos(a.phase)) * 1.1 * s + 0.05;
   if (a.airborne) { lhx = -0.5; rhx = 0.2; lk = 0.9; rk = 0.5; }
   if (a.crouch > 0) {
-    // crouched: knees bent, still stepping when moving
-    const cs = moving ? Math.sin(a.phase) * 0.35 * Math.min(1, s * 2) : 0;
-    lhx = -1.2 * a.crouch + cs; rhx = -1.2 * a.crouch - cs;
-    lk = 1.9 * a.crouch - Math.max(0, cs) * 0.4; rk = 1.9 * a.crouch - Math.max(0, -cs) * 0.4;
+    // crouched: hips low, knees deeply bent so the feet stay on the floor; short careful steps when moving
+    const c = a.crouch;
+    const st = moving ? Math.min(1, s * 2.2) : 0;
+    const cs = Math.sin(a.phase) * 0.3 * st;
+    const lift = (v) => Math.max(0, v) * 0.5 * st;
+    lhx = -1.15 * c + cs; rhx = -1.15 * c - cs;
+    lk = 2.15 * c + lift(Math.cos(a.phase)) - cs * 0.3; rk = 2.15 * c + lift(-Math.cos(a.phase)) + cs * 0.3;
   }
   L[0].hip.rotation.x = damp(L[0].hip.rotation.x, lhx, k, dt);
   L[1].hip.rotation.x = damp(L[1].hip.rotation.x, rhx, k, dt);
@@ -613,9 +613,9 @@ export function animateRig(rig, dt) {
 
   // body bob + posture
   const bob = moving ? Math.abs(Math.sin(a.phase)) * 0.035 * s : Math.sin(a.idleT * 1.8) * 0.004;
-  const crouchDrop = a.crouch * 0.36;
+  const crouchDrop = a.crouch * 0.46;
   rig.hips.position.y = 0.9 + bob - crouchDrop;
-  let spineX = (old ? 0.22 : rig.look.age === 'middle' ? 0.08 : 0.02) + s * 0.12 + a.crouch * 0.35;
+  let spineX = (old ? 0.22 : rig.look.age === 'middle' ? 0.08 : 0.02) + s * 0.12 + a.crouch * 0.42;
   let spineY = 0;
   let headX = old ? -0.18 : 0;
   if (a.fp) headX = 0;
@@ -625,19 +625,10 @@ export function animateRig(rig, dt) {
   let lsz = 0.08, rsz = -0.08;
   let lex = -0.15 - s * 0.35, rex = -0.15 - s * 0.35;
   if (old && !moving) { lex = -0.35; rex = -0.35; }
-  // first person: arms follow the camera pitch so the hands stay in the lower corners of the view
-  const fpBase = -1.42 + a.pitch * 0.95;
-  if (a.hold) {
-    rsx = -0.75 + sw * amp * 0.2; rex = -0.75; rsz = -0.05;
-    if (a.fp) { rsx = fpBase - 0.3 + sw * amp * 0.08; rex = -0.12; rsz = -0.06; }
-  }
-  if (a.fp) {
-    lsx = fpBase + sw * amp * 0.1; lex = -0.5; lsz = 0.1;
-    if (!a.hold) { rsx = fpBase - sw * amp * 0.1; rex = -0.5; rsz = -0.1; }
-  }
+  if (a.hold) { rsx = -0.75 + sw * amp * 0.2; rex = -0.75; rsz = -0.05; }
   if (rig.held) {
     // held upright normally; during a swing the weapon swings out in line with the arm so it reaches forward
-    let rx = a.fp ? Math.PI / 2 + 1.25 : Math.PI / 2;
+    let rx = Math.PI / 2;
     if (a.action === 'swing' || a.action === 'axe') {
       const p = a.actionP;
       const k = p < 0.25 ? p / 0.25 : p < 0.72 ? 1 : Math.max(0, 1 - (p - 0.72) / 0.28);
@@ -664,18 +655,11 @@ export function animateRig(rig, dt) {
         else x = -0.2 - ((p - 0.6) / 0.4) * 0.6;
         rsx = x; rex = p < 0.35 ? -0.9 : -0.25; rsz = -0.15;
         spineY = p < 0.35 ? 0.35 * (p / 0.35) : 0.35 - ((p - 0.35) / 0.65) * 0.65;
-        if (a.fp) {
-          spineY = 0; rex = -0.12;
-          if (p < 0.35) { rsx = fpBase - 0.3 - (p / 0.35) * 0.8; rsz = -0.25; }
-          else if (p < 0.6) { const e = (p - 0.35) / 0.25; rsx = fpBase - 1.1 + e * 1.5; rsz = -0.25 + e * 0.55; }
-          else { const e = (p - 0.6) / 0.4; rsx = fpBase + 0.4 - e * 0.7; rsz = 0.3 - e * 0.36; }
-        }
         break;
       }
       case 'punch': {
         const e = p < 0.4 ? p / 0.4 : 1 - (p - 0.4) / 0.6;
         rsx = -0.3 - e * 1.25; rex = -1.6 + e * 1.5; spineY = -e * 0.35;
-        if (a.fp) { spineY = 0; rsx = fpBase - e * 0.15; rex = -0.5 + e * 0.45; rsz = -0.1 + e * 0.25; }
         break;
       }
       case 'throw': {
@@ -689,7 +673,6 @@ export function animateRig(rig, dt) {
         const e = p < 0.4 ? p / 0.4 : 1;
         const f = p < 0.4 ? 0 : Math.min(1, (p - 0.4) / 0.25);
         rsx = -0.5 - e * 2.3 + f * 2.0; rex = -1.2 + f * 1.0; spineY = 0.3 * e - f * 0.6;
-        if (a.fp) { spineY = 0; rsx = fpBase - e * 0.9 + f * 1.1; rex = -0.3; rsz = -0.1; }
         break;
       }
       case 'use': {

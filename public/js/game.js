@@ -6,6 +6,7 @@ import { ITEMS, FIST, isWeapon, makeItemMesh, makeGroundItem } from './items.js'
 import { Intruder, TYPES, TYPE_CODES } from './ai.js';
 import { HOTBAR, BAG } from './ui.js';
 import { sfx, setAmbience } from './audio.js';
+import { speak, stopVoices } from './voice.js';
 import { clamp, damp, angDamp, rand, pick, shuffle, circleRect } from './util.js';
 import { capsuleHitsRig, sphereHitsRig, startRagdoll, updateRagdoll, stopRagdoll, jointPositions } from './physics.js';
 
@@ -110,6 +111,7 @@ export class Game {
 
   stop() {
     this.running = false;
+    stopVoices();
     this.hud.setEnabled(false);
     this.hud.clearWorldUI();
     this.hud.closeInventory();
@@ -322,6 +324,11 @@ export class Game {
       case 'say': {
         if (!host) return;
         this.hud.bubble(e.id, e.t, 3.2);
+        const si = this.intruders.get(e.id);
+        if (si && !this.me.spec) {
+          const d = Math.hypot(si.x - this.me.pos.x, si.z - this.me.pos.z) + Math.abs(si.y - this.me.pos.y) * 2;
+          speak(si.type, si.id, e.t, d, si.rig.look.body === 'f');
+        }
         break;
       }
       case 'fx': {
@@ -1506,7 +1513,7 @@ export class Game {
       r.rig.root.rotation.y = r.yaw;
       const a = r.rig.anim;
       a.speed = r.speed || 0; a.dead = r.dead ? 1 : 0;
-      a.crouch = damp(a.crouch, r.crouch ? 0.62 : 0, 10, dt);
+      a.crouch = damp(a.crouch, r.crouch ? 1 : 0, 10, dt);
       a.hold = !!r.heldWanted;
       setHeld(r.rig, r.heldWanted, makeItemMesh);
       animateRig(r.rig, dt);
@@ -1572,7 +1579,7 @@ export class Game {
     const held = this.heldType();
     a.hold = !!held;
     me.crouchAmt = damp(me.crouchAmt, me.crouch ? 1 : 0, 10, dt);
-    a.crouch = me.crouchAmt * 0.62;
+    a.crouch = me.crouchAmt;
     setHeld(rig, held, makeItemMesh);
     setFirstPerson(rig, !!this.fpView && !me.dead);
     animateRig(rig, dt);
@@ -1609,14 +1616,19 @@ export class Game {
     }
     this.fpView = fp;
     if (fp) {
-      const crouch = me.crouchAmt * 0.6;
-      cam.position.set(me.pos.x + Math.sin(me.bodyYaw) * 0.1, me.pos.y + 1.64 - crouch, me.pos.z + Math.cos(me.bodyYaw) * 0.1);
+      // the camera sits in your character's head, at eye height (follows crouching, leaning, swinging)
+      me.rig.root.updateMatrixWorld(true);
+      me.rig.head.localToWorld(_v3.set(0, 0.125, 0.07));
+      if (!this.eyePos) this.eyePos = _v3.clone();
+      this.eyePos.x = _v3.x; this.eyePos.z = _v3.z;
+      this.eyePos.y = damp(this.eyePos.y, _v3.y, 18, dt); // take the edge off the walking bob
+      cam.position.copy(this.eyePos);
       cam.position.x += jx; cam.position.y += jy;
       cam.lookAt(cam.position.x + dir.x, cam.position.y + dir.y, cam.position.z + dir.z);
       if (me.camDist < 0.75) me.camCur = 0;
       return;
     }
-    const pivotY = me.pos.y + (me.dead ? 0.6 : 1.6 - me.crouchAmt * 0.55);
+    const pivotY = me.pos.y + (me.dead ? 0.6 : 1.6 - me.crouchAmt * 0.6);
     // over-the-shoulder offset so the character doesn't block the middle of the screen
     const rxv = -Math.cos(me.yaw), rzv = Math.sin(me.yaw);
     let off = me.dead ? 0 : Math.min(0.5, me.camDist * 0.15);

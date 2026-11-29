@@ -1104,14 +1104,16 @@ export class Intruder {
     if (r.rag && r.rag.active) {
       if (!updateRagdoll(r, dt)) {
         // getting back up where the body landed
+        const longFall = r.rag.dur > 1;
         const res = stopRagdoll(r);
         this.x = this.tx = res.x; this.z = this.tz = res.z;
         this.y = this.ty = Math.max(this.game.world.groundAt(res.x, res.z, 0.3, res.y + 0.4), res.y > 0 ? 0 : 0);
-        this.rot = this.trot = res.yaw;
+        if (longFall) this.rot = this.trot = res.yaw;
         r.root.position.set(this.x, this.y, this.z);
         r.root.rotation.y = this.rot;
-        r.body.rotation.x = -Math.PI / 2; // eases back upright = getting up
+        if (longFall) { r.body.rotation.x = -Math.PI / 2; r.body.position.y = 0.12; } // eases back upright = getting up
         r.anim.dead = 0;
+        r.anim.crouch = 0;
       }
       return;
     }
