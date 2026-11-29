@@ -6,13 +6,13 @@ import { compactHierarchy } from './merge.js';
 export const ITEMS = {
   // hit: the weapon's hitbox, a capsule from the grip up to len (meters) with radius r
   // knock: chance a hit knocks the intruder over; mat: impact sound
-  broom: { name: 'Broom', kind: 'melee', dmg: 16, range: 2.1, cd: 0.55, size: 'l', stack: 1, hit: { from: 0.75, len: 1.33, r: 0.09 }, knock: 0.08, mat: 'soft' },
+  broom: { name: 'Broom', kind: 'melee', dmg: 16, range: 2.1, cd: 0.55, size: 'l', stack: 1, hit: { from: 0.15, len: 1.33, r: 0.09 }, knock: 0.08, mat: 'soft' },
   bat: { name: 'Baseball Bat', kind: 'melee', dmg: 40, range: 1.9, cd: 0.65, size: 'm', stack: 1, hit: { from: 0.15, len: 0.78, r: 0.045 }, knock: 0.45, mat: 'wood' },
-  pan: { name: 'Frying Pan', kind: 'melee', dmg: 32, range: 1.7, cd: 0.55, size: 'm', stack: 1, hit: { from: 0.18, len: 0.43, r: 0.13 }, knock: 0.32, mat: 'pan' },
+  pan: { name: 'Frying Pan', kind: 'melee', dmg: 32, range: 1.7, cd: 0.55, size: 'm', stack: 1, hit: { from: 0.05, len: 0.43, r: 0.13 }, knock: 0.32, mat: 'pan' },
   knife: { name: 'Kitchen Knife', kind: 'melee', dmg: 30, range: 1.5, cd: 0.35, size: 's', stack: 1, hit: { from: 0.06, len: 0.3, r: 0.03 }, knock: 0.04, mat: 'blade' },
-  shovel: { name: 'Shovel', kind: 'melee', dmg: 42, range: 2.1, cd: 0.85, size: 'l', stack: 1, hit: { from: 0.5, len: 1.14, r: 0.11 }, knock: 0.55, mat: 'metal' },
-  rake: { name: 'Rake', kind: 'melee', dmg: 22, range: 2.3, cd: 0.6, size: 'l', stack: 1, hit: { from: 0.6, len: 1.16, r: 0.12 }, knock: 0.15, mat: 'wood' },
-  golf: { name: 'Golf Club', kind: 'melee', dmg: 34, range: 2.0, cd: 0.55, size: 'm', stack: 1, hit: { from: 0.4, len: 0.88, r: 0.05 }, knock: 0.35, mat: 'metal' },
+  shovel: { name: 'Shovel', kind: 'melee', dmg: 42, range: 2.1, cd: 0.85, size: 'l', stack: 1, hit: { from: 0.1, len: 1.14, r: 0.11 }, knock: 0.55, mat: 'metal' },
+  rake: { name: 'Rake', kind: 'melee', dmg: 22, range: 2.3, cd: 0.6, size: 'l', stack: 1, hit: { from: 0.15, len: 1.16, r: 0.12 }, knock: 0.15, mat: 'wood' },
+  golf: { name: 'Golf Club', kind: 'melee', dmg: 34, range: 2.0, cd: 0.55, size: 'm', stack: 1, hit: { from: 0.1, len: 0.88, r: 0.05 }, knock: 0.35, mat: 'metal' },
   grenade: { name: 'Grenade', kind: 'throw', size: 's', stack: 3 },
   teddy: { name: 'Teddy Bear', kind: 'gift', size: 's', stack: 1 },
   medkit: { name: 'First Aid Kit', kind: 'heal', heal: 50, size: 's', stack: 3 },

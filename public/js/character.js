@@ -601,10 +601,11 @@ export function animateRig(rig, dt) {
     // crouched: hips low, knees deeply bent so the feet stay on the floor; short careful steps when moving
     const c = a.crouch;
     const st = moving ? Math.min(1, s * 2.2) : 0;
-    const cs = Math.sin(a.phase) * 0.3 * st;
-    const lift = (v) => Math.max(0, v) * 0.5 * st;
+    // same gait as walking (legs swing opposite, knee bends as the leg comes forward), just low and short
+    const cs = Math.sin(a.phase) * 0.32 * st;
     lhx = -1.15 * c + cs; rhx = -1.15 * c - cs;
-    lk = 2.15 * c + lift(Math.cos(a.phase)) - cs * 0.3; rk = 2.15 * c + lift(-Math.cos(a.phase)) + cs * 0.3;
+    lk = 2.15 * c + Math.max(0, -Math.cos(a.phase)) * 0.45 * st;
+    rk = 2.15 * c + Math.max(0, Math.cos(a.phase)) * 0.45 * st;
   }
   L[0].hip.rotation.x = damp(L[0].hip.rotation.x, lhx, k, dt);
   L[1].hip.rotation.x = damp(L[1].hip.rotation.x, rhx, k, dt);
@@ -632,7 +633,7 @@ export function animateRig(rig, dt) {
     if (a.action === 'swing' || a.action === 'axe') {
       const p = a.actionP;
       const k = p < 0.25 ? p / 0.25 : p < 0.72 ? 1 : Math.max(0, 1 - (p - 0.72) / 0.28);
-      rx += (2.75 - rx) * k;
+      rx += (2.9 - rx) * k;
     }
     rig.held.rotation.x = rx;
   }
@@ -641,7 +642,11 @@ export function animateRig(rig, dt) {
     lsx = rsx = -2.95; lex = rex = -0.25; lsz = 0.32; rsz = -0.32;
     spineX = 0.02; headX = -0.15;
   }
-  if (a.crouch > 0.5 && !a.action) { lsx = rsx = -0.7; lex = rex = -1.0; }
+  if (a.crouch > 0.5 && !a.action) {
+    const cw = moving ? Math.sin(a.phase) * 0.25 : 0;
+    lsx = -0.55 - cw; lex = -1.0;
+    if (!a.hold) { rsx = -0.55 + cw; rex = -1.0; }
+  }
 
   // actions
   if (a.action) {
@@ -649,17 +654,31 @@ export function animateRig(rig, dt) {
     switch (a.action) {
       case 'swing':
       case 'axe': {
-        let x;
-        if (p < 0.35) x = -0.9 - (p / 0.35) * 1.9; // wind up
-        else if (p < 0.6) x = -2.8 + ((p - 0.35) / 0.25) * 2.6; // strike
-        else x = -0.2 - ((p - 0.6) / 0.4) * 0.6;
-        rsx = x; rex = p < 0.35 ? -0.9 : -0.25; rsz = -0.15;
-        spineY = p < 0.35 ? 0.35 * (p / 0.35) : 0.35 - ((p - 0.35) / 0.65) * 0.65;
+        // wind up high and to the right, then drive diagonally across to the center in front with the arm
+        // fully extended (max reach), torso twisting into the hit, then follow through
+        const ease = (x) => x * x * (3 - 2 * x);
+        if (p < 0.3) { // wind up out to the right at chest height
+          const e = ease(p / 0.3);
+          rsx = -0.75 - e * 0.6; rsz = -0.05 - e * 0.95; rex = -0.75 + e * 0.25;
+          spineY = -0.5 * e;
+        } else if (p < 0.6) { // sweep across the center in front, arm locked out
+          const e = ease((p - 0.3) / 0.3);
+          rsx = -1.35 - e * 0.15; rsz = -1.0 + e * 1.6; rex = -0.5 + e * 0.45;
+          spineY = -0.5 + e * 1.0; spineX += e * 0.15;
+        } else { // follow through and recover
+          const e = ease((p - 0.6) / 0.4);
+          rsx = -1.5 + e * 0.75; rsz = 0.6 - e * 0.65; rex = -0.05 - e * 0.7;
+          spineY = 0.5 - e * 0.5; spineX += 0.15 - e * 0.15;
+        }
+        lsx = -0.6; lex = -0.9; lsz = 0.2; // off hand comes up for balance
         break;
       }
       case 'punch': {
-        const e = p < 0.4 ? p / 0.4 : 1 - (p - 0.4) / 0.6;
-        rsx = -0.3 - e * 1.25; rex = -1.6 + e * 1.5; spineY = -e * 0.35;
+        // straight punch to the center in front: shoulder turns in, arm locks out at full reach
+        const e = p < 0.38 ? Math.sin((p / 0.38) * Math.PI / 2) : 1 - (p - 0.38) / 0.62;
+        rsx = -0.55 - e * 1.05; rsz = -0.05 + e * 0.38; rex = -1.7 + e * 1.68;
+        spineY = e * 0.5; spineX += e * 0.12;
+        lsx = -0.9; lex = -1.8; lsz = 0.25; // guard hand up
         break;
       }
       case 'throw': {

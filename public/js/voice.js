@@ -1,41 +1,17 @@
-// Intruder voices using the device's built-in speech voices (natural recorded-quality voices on
-// phones), tuned per character. Intensity of a line (shouting vs. muttering) changes volume and pace.
-const synth = typeof window !== 'undefined' ? window.speechSynthesis : null;
-let voices = [];
+// Intruder "voices": natural-sounding mumbling (not words) matched to each speech bubble.
+// Length follows the text, pitch follows the character (male/female/old/deep), loudness follows intensity.
+import { mumble } from './audio.js';
+
 let volume = 0.7;
-let unlocked = false;
 let busyUntil = 0;
-let current = null;
+let lastWeight = 0;
 
-function loadVoices() {
-  if (!synth) return;
-  voices = synth.getVoices().filter((v) => /^en/i.test(v.lang));
-}
-if (synth) {
-  loadVoices();
-  synth.onvoiceschanged = loadVoices;
-}
-
-const FEMALE = /female|woman|samantha|victoria|karen|zira|fiona|moira|tessa|serena|susan|kate|allison|ava|nicky|martha|libby|sonia|aria|jenny|emma|amy|catherine|google uk english female|google us english/i;
-const MALE = /\bmale|man\b|daniel|alex|fred|david|mark|arthur|aaron|oliver|thomas|gordon|rishi|ryan|guy|george|james|google uk english male|tom\b|lee\b|eddy|reed/i;
-
-function pickVoice(gender, seed) {
-  if (!voices.length) loadVoices();
-  if (!voices.length) return null;
-  let pool = voices.filter((v) => (gender === 'f' ? FEMALE.test(v.name) && !/\bmale\b/i.test(v.name) : MALE.test(v.name) && !FEMALE.test(v.name)));
-  if (!pool.length) pool = voices;
-  // prefer good local voices over network ones
-  const local = pool.filter((v) => v.localService);
-  if (local.length) pool = local;
-  return pool[Math.abs(seed) % pool.length];
-}
-
-/** Voice profile for each intruder type. */
 const PROFILE = {
-  grandpa: { gender: 'm', pitch: 0.75, rate: 0.92 },
-  grandma: { gender: 'f', pitch: 1.25, rate: 0.82 },
-  hider: { gender: 'm', pitch: 0.1, rate: 0.72 },
-  squatter: { gender: 'm', pitch: 1.0, rate: 1.08 },
+  grandpa: { pitch: 108, rate: 4.6, breath: 0.25, shake: 0.25, fScale: 0.95, rasp: 0.35 },
+  grandma: { pitch: 215, rate: 4.2, breath: 0.2, shake: 0.6, fScale: 1.15, rasp: 0.1 },
+  hider: { pitch: 78, rate: 3.6, breath: 0.45, shake: 0.05, fScale: 0.88, rasp: 0.5 },
+  squatterM: { pitch: 128, rate: 6.2, breath: 0.15, shake: 0.05, fScale: 1.0, rasp: 0.15 },
+  squatterF: { pitch: 205, rate: 6.0, breath: 0.15, shake: 0.05, fScale: 1.17, rasp: 0.05 },
 };
 
 function hash(str) {
@@ -44,62 +20,40 @@ function hash(str) {
   return h;
 }
 
-/** Must be called once from a tap so mobile browsers allow speech. */
-export function unlockVoice() {
-  if (!synth || unlocked) return;
-  unlocked = true;
-  try {
-    const u = new SpeechSynthesisUtterance(' ');
-    u.volume = 0;
-    synth.speak(u);
-  } catch { /* ignore */ }
-}
+export function unlockVoice() { /* nothing needed: uses the game's audio */ }
 export function setVoiceVolume(v) { volume = v; }
 
-/**
- * Speak a line. type: intruder type, id: intruder id (picks a consistent voice),
- * dist: distance to the listener (meters), female: for squatters with a female body.
- */
+/** Mumble a speech bubble's line. */
 export function speak(type, id, text, dist = 0, female = false) {
-  if (!synth || volume <= 0.01) return;
-  // stage directions like *mumbles* aren't spoken
-  let line = String(text).replace(/\*[^*]*\*/g, '').trim();
-  if (!line || /^[.!?…\s]+$/.test(line)) return;
-  const att = Math.max(0, 1 - dist / 18);
-  if (att <= 0.05) return;
-  const prof = { ...(PROFILE[type] || PROFILE.squatter) };
-  if (type === 'squatter' && female) { prof.gender = 'f'; prof.pitch = 1.1; }
-  // intensity: shouting (caps / exclamation) is louder and quicker, trailing off ("...") is quiet and slow
+  if (volume <= 0.01) return;
+  const line = String(text).replace(/\*[^*]*\*/g, ' ').trim();
+  const words = line.split(/\s+/).filter((w) => /[a-z]/i.test(w));
+  if (!words.length) return;
+  const key = type === 'squatter' ? (female ? 'squatterF' : 'squatterM') : type;
+  const prof = PROFILE[key] || PROFILE.squatterM;
+  // intensity: caps and exclamation = louder, "..." and questions = softer
   const letters = line.replace(/[^a-z]/gi, '');
   const caps = letters.length ? letters.replace(/[^A-Z]/g, '').length / letters.length : 0;
   const bangs = (line.match(/!/g) || []).length;
-  let intensity = 0.55 + Math.min(0.45, bangs * 0.15 + (caps > 0.6 ? 0.3 : 0));
-  if (/\.\.\.|…/.test(line)) intensity -= 0.25;
-  if (/\?$/.test(line)) intensity -= 0.05;
-  intensity = Math.max(0.25, Math.min(1, intensity));
-  line = caps > 0.6 ? line.toLowerCase() : line; // TTS spells out ALL CAPS words otherwise
+  let loud = 0.4 + Math.min(0.5, bangs * 0.15 + (caps > 0.6 ? 0.3 : 0));
+  if (/\.\.\.|…/.test(line)) loud -= 0.2;
+  loud = Math.max(0.15, Math.min(1, loud)) * volume;
+  // roughly 1.4 syllables per word
+  const syllables = Math.max(2, Math.min(16, Math.round(letters.length / 3.2)));
+  const weight = loud * Math.max(0, 1 - dist / 20);
   const now = performance.now();
-  // one voice at a time: a closer or louder line may interrupt a quieter one
-  if (synth.speaking && now < busyUntil) {
-    if (!current || att * intensity <= current.weight + 0.1) return;
-    synth.cancel();
-  }
-  try {
-    const u = new SpeechSynthesisUtterance(line);
-    const v = pickVoice(prof.gender, hash(id));
-    if (v) u.voice = v;
-    const sway = ((hash(id) % 11) - 5) * 0.02; // each intruder sounds a little different
-    u.pitch = Math.max(0, Math.min(2, prof.pitch + sway));
-    u.rate = Math.max(0.5, Math.min(1.6, prof.rate * (0.85 + intensity * 0.3)));
-    u.volume = Math.max(0, Math.min(1, volume * att * (0.35 + intensity * 0.65)));
-    current = { weight: att * intensity };
-    busyUntil = now + 600 + line.length * 70 / u.rate;
-    u.onend = () => { current = null; };
-    synth.speak(u);
-  } catch { /* speech not available */ }
+  if (now < busyUntil && weight <= lastWeight + 0.1) return; // don't stack voices on top of each other
+  const h = hash(id);
+  const dur = mumble({
+    ...prof,
+    pitch: prof.pitch * (1 + ((h % 9) - 4) * 0.025) * (1 + loud * 0.18),
+    rate: prof.rate * (1 + loud * 0.15),
+    loud,
+    syllables,
+    dist,
+  });
+  busyUntil = now + dur * 1000;
+  lastWeight = weight;
 }
 
-export function stopVoices() {
-  if (synth) { try { synth.cancel(); } catch { /* ignore */ } }
-  current = null;
-}
+export function stopVoices() { busyUntil = 0; }
