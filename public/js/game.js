@@ -452,7 +452,6 @@ export class Game {
     this.world.buildHouse(spec);
     this.world.setTimeOfDay(spec.time || 'sunset');
     if (respawn || this.me.dead) this.respawn();
-    this.hud.toast(`${HOUSE.name}: you made it home... but the door is unlocked.`, 'big', 3800);
   }
 
   /** Host changed the time of day in settings: apply for everyone in the server. */
@@ -1668,7 +1667,7 @@ export class Game {
     if (this.gotFull || this.isHost) {
       const t = Math.max(0, Math.ceil(this.phaseT));
       if (this.phase === 'intro') hud.setWave(HOUSE.name, `Something's not right... (${t})`);
-      else if (this.phase === 'active') hud.setWave(HOUSE.name, `${alive} intruder${alive === 1 ? '' : 's'} left inside`);
+      else if (this.phase === 'active') hud.setWave(HOUSE.name, '');
       else if (this.phase === 'won') hud.setWave('House cleared!', `Moving to a new house in ${t}s`);
       else hud.setWave('Everyone got knocked out', `New house in ${t}s`);
     }
