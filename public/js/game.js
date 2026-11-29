@@ -699,7 +699,6 @@ export class Game {
     // a few random things tucked away in cupboards and wardrobes
     const extra = 2 + Math.floor(Math.random() * 3);
     for (let k = 0; k < extra; k++) this.hostSpawnAtSpot(pick(['soda', 'soda', 'medkit', 'knife', 'flashlight', 'grenade', 'pan']), (s) => !!s.container);
-    this.hostToast(`${types.length} intruders are in your house!`, 'big', 3500);
   }
 
   hostUpdate(dt) {
