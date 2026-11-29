@@ -716,6 +716,12 @@ export function animateRig(rig, dt) {
       default: break;
     }
   }
+  // attacks aim up or down with where you're looking (same animation, just angled)
+  if (a.action === 'swing' || a.action === 'axe' || a.action === 'punch' || a.action === 'grenade') {
+    const aim = Math.max(-0.9, Math.min(0.9, a.pitch || 0));
+    rsx += aim * 0.95;
+    spineX += aim * 0.25;
+  }
   if (a.cower) { // grandma cowering
     lsx = rsx = -2.2; lex = rex = -1.9; lsz = 0.35; rsz = -0.35; spineX += 0.25; headX = 0.3;
   }

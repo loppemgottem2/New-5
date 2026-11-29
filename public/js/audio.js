@@ -338,7 +338,7 @@ export function mumble(opts) {
   const t0 = now() + 0.02;
   const dest = out(0.9, dist, 0.45);
   const master = ctx.createGain();
-  master.gain.value = (0.07 + loud * 0.11) * att;
+  master.gain.value = (0.24 + loud * 0.3) * att;
   // gentle telephone-free band: keep it warm, no harsh highs
   const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 3800 + loud * 1200; lp.Q.value = 0.5;
   const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = Math.max(70, pitch * 0.6);

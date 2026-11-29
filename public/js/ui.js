@@ -53,9 +53,9 @@ export class HUD {
         joyEl.dataset.tx = tx; joyEl.dataset.ty = ty;
         joyEl.style.transform = `translate(${tx}px, ${ty}px)`;
         joyEl.classList.add('active');
-        this.joy = { id: e.pointerId, cx: e.clientX, cy: e.clientY, r: size * 0.42, t0: performance.now(), lx: e.clientX, ly: e.clientY };
+        this.joy = { id: e.pointerId, cx: e.clientX, cy: e.clientY, r: size * 0.42, t0: performance.now(), ts: e.timeStamp, lx: e.clientX, ly: e.clientY };
       } else {
-        this.looks.set(e.pointerId, { x: e.clientX, y: e.clientY, t0: performance.now() });
+        this.looks.set(e.pointerId, { x: e.clientX, y: e.clientY, t0: performance.now(), ts: e.timeStamp, sx: e.clientX, sy: e.clientY, moved: 0 });
         this.startPinch();
       }
       try { layer.setPointerCapture(e.pointerId); } catch { /* ignore */ }
@@ -93,11 +93,20 @@ export class HUD {
         }
         return;
       }
+      lp.moved += Math.hypot(e.clientX - lp.x, e.clientY - lp.y);
       this.input.lookX += e.clientX - lp.x;
       this.input.lookY += e.clientY - lp.y;
       lp.x = e.clientX; lp.y = e.clientY;
     });
     const end = (e) => {
+      // a quick tap that didn't drag = tap on the world (doors)
+      const lp = this.looks.get(e.pointerId);
+      // measured with the touch's own timestamps, so a slow frame can't turn a tap into a 'hold'
+      const isTap = (q, ts) => e.timeStamp - ts < 450 && Math.hypot(e.clientX - q.x, e.clientY - q.y) < 14;
+      if (e.type === 'pointerup') {
+        if (lp && lp.moved < 14 && this.looks.size === 1 && isTap({ x: lp.sx, y: lp.sy }, lp.ts)) this.onTap?.(e.clientX, e.clientY);
+        else if (e.pointerId === this.joy.id && isTap({ x: this.joy.cx, y: this.joy.cy }, this.joy.ts)) this.onTap?.(e.clientX, e.clientY);
+      }
       if (e.pointerId === this.joy.id) {
         this.joy.id = null;
         this.input.mx = 0; this.input.my = 0;
@@ -161,7 +170,7 @@ export class HUD {
       if (k === ' ') { this.input.jump = true; this.input.jumpHeld = true; }
       if (k === 'c' || k === 'control') this.input.crouchToggle = true;
       if (k === 'f') { this.input.attack = true; this.input.attackPressed = true; }
-      if (k === 'e' && this.promptTarget) this.onPrompt?.(this.promptTarget);
+      if (k === 'e') { if (this.promptTarget) this.onPrompt?.(this.promptTarget); else this.onKeyDoor?.(); }
       if (k >= '1' && k <= '5') this.onSlot?.(Number(k) - 1);
       if (k === 'b' || k === 'tab') { e.preventDefault(); this.toggleInventory(); }
       this.updateKeys();

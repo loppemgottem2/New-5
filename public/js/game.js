@@ -55,6 +55,9 @@ export class Game {
     hud.onInvSwap = (a, b) => this.swapSlots(a, b);
     hud.onInvDrop = (i) => this.dropSlot(i);
     hud.onInvUse = (i) => { this.useFromInventory(i); };
+    hud.onTap = (x, y) => this.tapWorld(x, y);
+    hud.onKeyDoor = () => { const d = this.running && this.nearestDoor(); if (d) this.toHost({ a: 'toggle', id: d.id }); };
+    this.ray = new THREE.Raycaster();
   }
 
   get isHost() { return !this.online || (this.net && this.net.id !== null && this.net.id === this.net.hostId); }
@@ -269,7 +272,7 @@ export class Game {
         if (from === this.myId) return;
         const r = this.getRemote(from);
         r.tx = e.x; r.ty = e.y; r.tz = e.z; r.tyaw = e.yaw; r.speed = e.sp; r.hp = e.hp; r.dead = !!e.d;
-        r.flashlight = !!e.fl; r.heldWanted = e.h || null; r.lastT = this.time; r.spec = !!e.s; r.crouch = !!e.cr;
+        r.flashlight = !!e.fl; r.heldWanted = e.h || null; r.lastT = this.time; r.spec = !!e.s; r.crouch = !!e.cr; r.pitch = +e.pt || 0;
         if (from === this.net?.hostId) this.lastHostT = this.time;
         if (!r.init) { r.init = true; r.x = e.x; r.y = e.y; r.z = e.z; r.yaw = e.yaw; }
         break;
@@ -1043,7 +1046,6 @@ export class Game {
     if (me.cd > 0 || me.dead || me.pending) return;
     const type = this.heldType();
     const def = type ? ITEMS[type] : FIST;
-    me.bodyYaw = me.yaw;
     switch (def.kind) {
       case 'melee':
         this.act(type ? 'swing' : 'punch');
@@ -1274,7 +1276,7 @@ export class Game {
     me.speed = Math.hypot(me.pos.x - prev.x, me.pos.z - prev.z) / Math.max(dt, 1e-4);
     // facing
     const fp = me.camDist < 0.75;
-    if (fp || me.rig.anim.action) me.bodyYaw = angDamp(me.bodyYaw, me.yaw, fp ? 30 : 18, dt);
+    if (fp) me.bodyYaw = angDamp(me.bodyYaw, me.yaw, 30, dt);
     else if (mag > 0.1) me.bodyYaw = angDamp(me.bodyYaw, Math.atan2(dx, dz), 12, dt);
     // footsteps
     if (me.grounded && me.speed > 1) {
@@ -1313,6 +1315,7 @@ export class Game {
       cands.push({ s: score(it.x, it.y, it.z, d), t: { item: it, name: def.name + (it.count > 1 ? ` x${it.count}` : ''), action: 'Pick up', size: def.size, pos: [it.x, it.y + (it.mesh.userData.height || 0.1) * 0.5 + 0.12, it.z] } });
     }
     for (const it of w.inter.values()) {
+      if (it.kind === 'door') continue; // doors: just tap the door itself
       const d = Math.hypot(it.pos.x - me.pos.x, it.pos.z - me.pos.z);
       const range = it.kind === 'door' ? 1.7 : 1.45;
       if (d > range || Math.abs(it.pos.y - (me.pos.y + 1)) > 1.6) continue;
@@ -1330,6 +1333,43 @@ export class Game {
     if (!cands.length) return null;
     cands.sort((a, b) => a.s - b.s);
     return cands[0].t;
+  }
+
+  /** Tap on the screen: open/close the door under your finger (anywhere on the door). */
+  tapWorld(sx, sy) {
+    const me = this.me;
+    if (!this.running || me.dead || me.spec) return;
+    const ndc = new THREE.Vector2((sx / window.innerWidth) * 2 - 1, -(sy / window.innerHeight) * 2 + 1);
+    this.ray.setFromCamera(ndc, this.camera);
+    this.ray.far = 12;
+    const doors = [...this.world.inter.values()].filter((it) => it.kind === 'door');
+    const hits = this.ray.intersectObjects(doors.map((d) => d.pivot), true);
+    if (!hits.length) return;
+    const door = doors.find((d) => { let o = hits[0].object; while (o) { if (o === d.pivot) return true; o = o.parent; } return false; });
+    if (!door) return;
+    // you have to be near the door (and on the same floor)
+    const sg = door.seg;
+    const cx = sg ? (sg.ax + sg.bx) / 2 : door.pos.x, cz = sg ? (sg.az + sg.bz) / 2 : door.pos.z;
+    if (Math.hypot(cx - me.pos.x, cz - me.pos.z) > 2.6 || Math.abs(door.pos.y - (me.pos.y + 1.15)) > 1.6) {
+      this.hud.toast('Get closer to the door', '', 1000);
+      return;
+    }
+    this.toHost({ a: 'toggle', id: door.id });
+  }
+
+  /** Keyboard (desktop): toggle the nearest door in front of you. */
+  nearestDoor() {
+    const me = this.me, dir = this.camDir(_v2);
+    let best = null, bd = 2.2;
+    for (const it of this.world.inter.values()) {
+      if (it.kind !== 'door') continue;
+      const d = Math.hypot(it.pos.x - me.pos.x, it.pos.z - me.pos.z);
+      if (d > bd || Math.abs(it.pos.y - (me.pos.y + 1.15)) > 1.6) continue;
+      const dot = ((it.pos.x - me.pos.x) * dir.x + (it.pos.z - me.pos.z) * dir.z) / (d || 1);
+      if (dot < 0.2) continue;
+      bd = d; best = it;
+    }
+    return best;
   }
 
   interact(t) {
@@ -1512,6 +1552,7 @@ export class Game {
       const a = r.rig.anim;
       a.speed = r.speed || 0; a.dead = r.dead ? 1 : 0;
       a.crouch = damp(a.crouch, r.crouch ? 1 : 0, 10, dt);
+      a.pitch = r.pitch || 0;
       a.hold = !!r.heldWanted;
       setHeld(r.rig, r.heldWanted, makeItemMesh);
       animateRig(r.rig, dt);
@@ -1522,7 +1563,7 @@ export class Game {
       if (this.stateT <= 0) {
         this.stateT = STATE_RATE;
         const me = this.me;
-        this.net.relay('all', { e: 'p', x: +me.pos.x.toFixed(2), y: +me.pos.y.toFixed(2), z: +me.pos.z.toFixed(2), yaw: +me.bodyYaw.toFixed(2), sp: +me.speed.toFixed(1), hp: Math.round(me.hp), d: me.dead ? 1 : 0, h: this.heldType() || '', fl: me.flashlight ? 1 : 0, s: me.spec ? 1 : 0, cr: me.crouch ? 1 : 0 });
+        this.net.relay('all', { e: 'p', x: +me.pos.x.toFixed(2), y: +me.pos.y.toFixed(2), z: +me.pos.z.toFixed(2), yaw: +me.bodyYaw.toFixed(2), sp: +me.speed.toFixed(1), hp: Math.round(me.hp), d: me.dead ? 1 : 0, h: this.heldType() || '', fl: me.flashlight ? 1 : 0, s: me.spec ? 1 : 0, cr: me.crouch ? 1 : 0, pt: +me.pitch.toFixed(2) });
       }
       this.hbT -= dt;
       if (this.hbT <= 0) this.sendHeartbeat();
