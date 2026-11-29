@@ -8,7 +8,7 @@ import { HOTBAR, BAG } from './ui.js';
 import { sfx, setAmbience } from './audio.js';
 import { speak, stopVoices } from './voice.js';
 import { clamp, damp, angDamp, rand, pick, shuffle, circleRect } from './util.js';
-import { capsuleHitsRig, sphereHitsRig, startRagdoll, updateRagdoll, stopRagdoll, jointPositions } from './physics.js';
+import { capsuleHitsRig, sphereHitsRig, startRagdoll, updateRagdoll, stopRagdoll, jointPositions, limbCapsules } from './physics.js';
 
 const PART_MUL = { head: 1.6, torso: 1.0, arm: 0.75, leg: 0.8 };
 const STRIKE = { swing: [0.3, 0.72], punch: [0.2, 0.6], axe: [0.3, 0.72] };
@@ -1074,7 +1074,6 @@ export class Game {
         if (me.primed) return;
         me.primed = { t: 2.6, slot: me.sel };
         me.cd = 0.4;
-        this.act('use');
         sfx.pin();
         this.dropPinFx();
         this.hud.toast('Pin pulled! Press THROW before it goes off', 'bad', 1600);
@@ -1120,6 +1119,24 @@ export class Game {
     }
   }
 
+  /**
+   * Your body's collision shape, taken from the real limb hitboxes (torso, head, both legs), as offsets
+   * from your feet. Arms are left out so swinging doesn't shove you around.
+   */
+  bodyParts() {
+    const me = this.me, rig = me.rig;
+    if (rig.rag && rig.rag.active) return [{ dx: 0, dz: 0, r: 0.2, y0: 0, y1: 0.6 }];
+    const out = [];
+    const o = rig.root.position; // limb positions are measured from where the model stands
+    for (const c of limbCapsules(rig)) {
+      if (c.part === 'arm') continue;
+      for (const v of c.a === c.b ? [c.a] : [c.a, c.b]) {
+        out.push({ dx: v.x - o.x, dz: v.z - o.z, r: c.r, y0: Math.max(0, v.y - o.y - c.r), y1: v.y - o.y + c.r });
+      }
+    }
+    return out;
+  }
+
   /** Throw whatever is in your hand (a primed grenade keeps its fuse; a lit flashlight stays on). */
   throwHeld() {
     const me = this.me;
@@ -1147,11 +1164,22 @@ export class Game {
   }
 
   dropPinFx() {
+    // the pin's ring and the safety lever come off and drop to the floor
     const me = this.me;
-    const m = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.07, 0.015), new THREE.MeshStandardMaterial({ color: '#b8bcc2', metalness: 0.8, roughness: 0.3 }));
-    m.position.set(me.pos.x + Math.sin(me.bodyYaw) * 0.3, me.pos.y + 1.15, me.pos.z + Math.cos(me.bodyYaw) * 0.3);
-    this.scene.add(m);
-    this.fx.push({ obj: m, t: 0, dur: 4, kind: 'pin', vy: 1.2, vx: rand(-0.6, 0.6), vz: rand(-0.6, 0.6), floor: me.pos.y + 0.01 });
+    const metal = new THREE.MeshStandardMaterial({ color: '#c8ccd0', metalness: 0.85, roughness: 0.25 });
+    const ring = new THREE.Group();
+    const loop = new THREE.Mesh(new THREE.TorusGeometry(0.018, 0.0035, 6, 16), metal);
+    ring.add(loop);
+    const pin = new THREE.Mesh(new THREE.CylinderGeometry(0.002, 0.002, 0.04, 5), metal);
+    pin.position.set(0.028, 0, 0); pin.rotation.z = Math.PI / 2;
+    ring.add(pin);
+    const lever = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.075, 0.006), metal);
+    const hx = me.pos.x + Math.sin(me.bodyYaw) * 0.3, hz = me.pos.z + Math.cos(me.bodyYaw) * 0.3;
+    for (const [m, vy, sx] of [[ring, 1.0, 0.5], [lever, 1.6, -0.4]]) {
+      m.position.set(hx, me.pos.y + 1.15, hz);
+      this.scene.add(m);
+      this.fx.push({ obj: m, t: 0, dur: 6, kind: 'pin', vy, vx: rand(-0.4, 0.4) + sx * Math.cos(me.bodyYaw), vz: rand(-0.4, 0.4) - sx * Math.sin(me.bodyYaw), floor: me.pos.y + 0.006, tinks: 0 });
+    }
   }
 
   /** Weapon (or fist) hitbox of a rig as a capsule {A, B, r}. */
@@ -1275,7 +1303,8 @@ export class Game {
     me.vz = damp(me.vz, dz * speed, me.grounded ? 12 : 3, dt);
     const prev = { x: me.pos.x, z: me.pos.z };
     const p = { x: me.pos.x, z: me.pos.z };
-    w.moveCircle(p, 0.3, me.pos.y, me.vx * dt, me.vz * dt, me.crouch ? 1.0 : 1.7);
+    const parts = this.bodyParts();
+    w.moveBody(p, me.pos.y, me.vx * dt, me.vz * dt, parts);
     // furniture: walk into it to push it (lighter pieces move more), duck under things that are high enough
     const pH = me.crouch ? 1.0 : 1.7;
     w.furniture.forEach((f, idx) => {
@@ -1283,7 +1312,7 @@ export class Game {
       const sh = furnShape(f);
       const top = f.y + sh.height;
       if (me.pos.y >= top - 0.36 || f.y >= me.pos.y + pH) return;
-      const ox = p.x - f.x, oz = p.z - f.z, d = Math.hypot(ox, oz), min = sh.rad + 0.28;
+      const ox = p.x - f.x, oz = p.z - f.z, d = Math.hypot(ox, oz), min = sh.rad + 0.22;
       if (d >= min || d < 1e-4) return;
       const ov = min - d;
       const give = clamp(4.2 / f.mass, 0.35, 0.9); // how much the furniture moves vs. you
@@ -1324,7 +1353,7 @@ export class Game {
         rg.sleep = false; rg.still = 0;
       }
     }
-    w.resolveCircle(p, 0.3, me.pos.y, pH);
+    w.resolveBody(p, me.pos.y, parts);
     me.pos.x = p.x; me.pos.z = p.z;
     // vertical
     let ground = w.groundAt(me.pos.x, me.pos.z, 0.3, me.pos.y);
@@ -1333,7 +1362,7 @@ export class Game {
       const sh = furnShape(f);
       if (Math.hypot(me.pos.x - f.x, me.pos.z - f.z) < sh.rad && me.pos.y >= f.y + sh.height - 0.36) ground = Math.max(ground, f.y + sh.height);
     }
-    if (inp.jump && me.grounded) { me.vy = me.crouch ? 5.0 : 6.4; me.grounded = false; sfx.jump(); }
+    if (inp.jump && me.grounded) { me.vy = me.crouch ? 6.0 : 7.6; me.grounded = false; sfx.jump(); }
     me.vy -= GRAV * dt;
     me.pos.y += me.vy * dt;
     if (me.pos.y <= ground) {
@@ -1630,7 +1659,11 @@ export class Game {
         f.vy -= 12 * dt;
         f.obj.position.x += f.vx * dt; f.obj.position.y += f.vy * dt; f.obj.position.z += f.vz * dt;
         f.obj.rotation.x += dt * 9; f.obj.rotation.z += dt * 6;
-        if (f.obj.position.y < f.floor) { f.obj.position.y = f.floor; f.vy = -f.vy * 0.3; f.vx *= 0.5; f.vz *= 0.5; }
+        if (f.obj.position.y < f.floor) {
+          if (f.vy < -0.6 && f.tinks < 3) { f.tinks++; sfx.tink(f.tinks); } // little metal bounce on the floor
+          f.obj.position.y = f.floor; f.vy = -f.vy * 0.3; f.vx *= 0.5; f.vz *= 0.5;
+          if (Math.abs(f.vy) < 0.2) { f.vy = 0; f.obj.rotation.x = Math.PI / 2; }
+        }
       }
     }
   }

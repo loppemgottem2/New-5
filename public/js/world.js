@@ -1873,6 +1873,49 @@ export class World {
       if (this.spiral && this.spiralBlocks(p.x, p.z, feetY, height, rad)) { p.x = ox; p.z = oz; }
     }
   }
+  /**
+   * Body collision from real limb hitboxes: parts = [{dx, dz, r, y0, y1}] (offsets from the feet point).
+   * Each part is pushed out of anything at its own height; steps you can walk up don't block.
+   */
+  resolveBody(p, feetY, parts) {
+    for (let it = 0; it < 2; it++) {
+      for (const pt of parts) {
+        const c = { x: p.x + pt.dx, z: p.z + pt.dz };
+        const y0 = feetY + pt.y0, y1 = feetY + pt.y1;
+        for (const r of this.rects) {
+          if (!r.active || r.door || r.h <= feetY + 0.36 || r.h <= y0 || r.y0 >= y1) continue;
+          const push = circleRect(c.x, c.z, pt.r, r);
+          if (push) { c.x += push[0]; c.z += push[1]; }
+        }
+        this.doorPush(c, pt.r, y0, y1);
+        p.x = c.x - pt.dx; p.z = c.z - pt.dz;
+      }
+    }
+  }
+  /** How deep the body is pushed into the spiral staircase (rail or steps). */
+  spiralPen(x, z, feetY, parts) {
+    let pen = 0;
+    for (const pt of parts) {
+      const height = pt.y1;
+      if (this.spiralBlocks(x + pt.dx, z + pt.dz, feetY, height, pt.r)) {
+        const S = this.spiral, r = Math.hypot(x + pt.dx - S.cx, z + pt.dz - S.cz);
+        pen = Math.max(pen, 0.05 + Math.max(0, pt.r + 0.04 - Math.abs(r - (S.R - 0.04))));
+      }
+    }
+    return pen;
+  }
+  moveBody(p, feetY, dx, dz, parts) {
+    const steps = Math.max(1, Math.ceil(Math.max(Math.abs(dx), Math.abs(dz)) / 0.1));
+    for (let i = 0; i < steps; i++) {
+      const ox = p.x, oz = p.z;
+      const before = this.spiral ? this.spiralPen(ox, oz, feetY, parts) : 0;
+      p.x += dx / steps; p.z += dz / steps;
+      this.resolveBody(p, feetY, parts);
+      // the spiral only stops moves that push you deeper in, so you can always step back out
+      if (this.spiral && this.spiralPen(p.x, p.z, feetY, parts) > before + 1e-4) { p.x = ox; p.z = oz; }
+    }
+  }
+
   /** Is there something above a crouching player that would hit their head if they stood up? */
   headBlocked(x, z, rad, feetY) {
     for (const r of this.rects) {

@@ -263,10 +263,21 @@ export const sfx = {
     tone({ f: jitter(160), dur: 0.06, gain: g * 0.5, dest: d });
   },
   pin() {
+    // pulling the pin: metal scrape, a sharp "unclick" as the lever springs off
     if (!ctx) return;
     const d = out(0.9, 0, 0.2);
-    noise({ type: 'highpass', f: 4000, dur: 0.01, gain: 0.2, dest: d });
-    tone({ t: 0.01, f: 2900, dur: 0.18, gain: 0.05, dest: d });
+    noise({ type: 'bandpass', f: 5200, q: 3, dur: 0.06, gain: 0.12, attack: 0.02, dest: d });
+    noise({ t: 0.07, type: 'highpass', f: 3800, dur: 0.012, gain: 0.35, dest: d });
+    tone({ t: 0.07, f: 3400, dur: 0.06, gain: 0.05, dest: d });
+    noise({ t: 0.1, type: 'bandpass', f: 1800, q: 4, dur: 0.02, gain: 0.15, dest: d });
+  },
+  tink(n = 1) {
+    // small metal piece bouncing on the floor
+    if (!ctx) return;
+    const d = out(0.8 / n, 0, 0.3);
+    tone({ f: jitter(4200, 0.1), dur: 0.08, gain: 0.05, dest: d });
+    tone({ f: jitter(6100, 0.1), dur: 0.05, gain: 0.03, dest: d });
+    noise({ type: 'highpass', f: 5000, dur: 0.01, gain: 0.12, dest: d });
   },
   bounce() {
     if (!ctx) return;
