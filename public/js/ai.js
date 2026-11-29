@@ -359,6 +359,7 @@ export class Intruder {
       f.state = 'flying';
       f.carrier = null;
       f.vx = rand(-1, 1); f.vz = rand(-1, 1); f.vy = 0;
+      f.spin = rand(-3, 3); f.sx = rand(-4, 4); f.sz = rand(-4, 4);
       f.hit = true;
       this.furn = null;
     }
@@ -643,7 +644,7 @@ export class Intruder {
     f.state = 'flying'; f.carrier = null; f.hit = false;
     f.x = sx; f.z = sz; f.y = sy - f.h / 2;
     f.vx = (dx / d) * vh; f.vz = (dz / d) * vh; f.vy = vy;
-    f.spin = rand(-6, 6);
+    f.spin = rand(-6, 6); f.sx = rand(-3, 3); f.sz = rand(-3, 3);
     f.thrower = this.id;
     this.thrownOnce = true;
     this.game.hostFx('throw', this.x, this.z);

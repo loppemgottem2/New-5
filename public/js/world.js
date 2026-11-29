@@ -851,10 +851,10 @@ export class World {
     return out;
   }
   /** Is (x, z) blocked by spiral steps for someone with feet at feetY? */
-  spiralBlocks(x, z, feetY) {
+  spiralBlocks(x, z, feetY, height = 1.7) {
     const hs = this.spiralHeights(x, z);
     if (!hs) return false;
-    for (const h of hs) if (h > feetY + 0.36 && h - 0.3 < feetY + 1.7) return true;
+    for (const h of hs) if (h > feetY + 0.36 && h - 0.3 < feetY + height) return true;
     return false;
   }
 
@@ -1057,7 +1057,7 @@ export class World {
         : this.addRect(c - t, a0, c + t, a1, 2.2, { door: id });
       const mid = (a0 + a1) / 2;
       const pos = axis === 'x' ? new THREE.Vector3(mid, 1.15 + this.yb, c) : new THREE.Vector3(c, 1.15 + this.yb, mid);
-      this.inter.set(id, { id, kind: 'door', name, pos, size: 'l', open: false, pivot, base: pivot.rotation.y, angle: 0, openAngle: sign * (Math.PI / 2 - 0.08), rect, axis, c, mid });
+      this.inter.set(id, { id, kind: 'door', name, pos, size: 'l', open: false, pivot, base: pivot.rotation.y, angle: 0, openAngle: sign * (Math.PI / 2 - 0.08), rect, axis, c, mid, width: w, y0: this.yb, seg: null });
     }
   }
 
@@ -1635,11 +1635,19 @@ export class World {
       default: break;
     }
     compactHierarchy(g);
-    g.position.set(x, this.yb, z);
-    g.rotation.y = rot;
-    this.dyn.add(g);
+    // pivot around the center so it can tumble, tip over and land upside down
+    g.updateMatrixWorld(true);
+    const bb = new THREE.Box3().setFromObject(g);
+    const cy = (bb.min.y + bb.max.y) / 2;
+    g.position.y = -cy;
+    const outer = new THREE.Group();
+    outer.add(g);
+    outer.position.set(x, this.yb + cy, z);
+    outer.rotation.y = rot;
+    this.dyn.add(outer);
+    const half = { x: Math.max(Math.abs(bb.min.x), Math.abs(bb.max.x)), y: (bb.max.y - bb.min.y) / 2, z: Math.max(Math.abs(bb.min.z), Math.abs(bb.max.z)) };
     const f = {
-      id: 'f' + this.furniture.length, type, mass, rad, h, mesh: g,
+      id: 'f' + this.furniture.length, type, mass, rad, h, mesh: outer, half, sx: 0, sz: 0,
       x, y: this.yb, z, ry: rot, rx: 0, rz: 0, vx: 0, vy: 0, vz: 0, spin: 0,
       state: 'rest', carrier: null, hit: false, home: { x, y: this.yb, z, ry: rot },
       tx: x, ty: this.yb, tz: z, // network targets
@@ -1745,25 +1753,51 @@ export class World {
     return best;
   }
 
-  blocks(r, feetY) { return r.active && r.h > feetY + 0.36 && r.y0 < feetY + 1.7; }
-  resolveCircle(p, rad, feetY) {
+  /** Does rect r block someone with feet at feetY who is `height` tall (crouching = shorter)? */
+  blocks(r, feetY, height = 1.7) { return r.active && !r.door && r.h > feetY + 0.36 && r.y0 < feetY + height; }
+  resolveCircle(p, rad, feetY, height = 1.7) {
     for (let it = 0; it < 2; it++) {
       for (const r of this.rects) {
-        if (!this.blocks(r, feetY)) continue;
+        if (!this.blocks(r, feetY, height)) continue;
         const push = circleRect(p.x, p.z, rad, r);
         if (push) { p.x += push[0]; p.z += push[1]; }
       }
+      this.doorPush(p, rad, feetY, feetY + height);
     }
   }
-  moveCircle(p, rad, feetY, dx, dz) {
+  /** Door panels are solid in any position (open, closed or halfway): push a circle out of each panel. */
+  doorPush(p, rad, y0, y1) {
+    const T = 0.03; // half panel thickness
+    for (const it of this.inter.values()) {
+      const sg = it.seg;
+      if (!sg || y1 <= sg.y0 + 0.02 || y0 >= sg.y0 + 2.07) continue;
+      const ex = sg.bx - sg.ax, ez = sg.bz - sg.az, L2 = ex * ex + ez * ez;
+      let t = ((p.x - sg.ax) * ex + (p.z - sg.az) * ez) / L2;
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      const cx = sg.ax + ex * t, cz = sg.az + ez * t;
+      const dx = p.x - cx, dz = p.z - cz, d = Math.hypot(dx, dz), min = rad + T;
+      if (d >= min) continue;
+      if (d > 1e-5) { p.x += (dx / d) * (min - d); p.z += (dz / d) * (min - d); }
+      else { p.x += (-ez / Math.sqrt(L2)) * min; p.z += (ex / Math.sqrt(L2)) * min; }
+    }
+  }
+  moveCircle(p, rad, feetY, dx, dz, height = 1.7) {
     const steps = Math.max(1, Math.ceil(Math.max(Math.abs(dx), Math.abs(dz)) / (rad * 0.5)));
     for (let i = 0; i < steps; i++) {
       const ox = p.x, oz = p.z;
       p.x += dx / steps; p.z += dz / steps;
-      this.resolveCircle(p, rad, feetY);
+      this.resolveCircle(p, rad, feetY, height);
       // spiral steps above you work like a wall
-      if (this.spiral && this.spiralBlocks(p.x, p.z, feetY)) { p.x = ox; p.z = oz; }
+      if (this.spiral && this.spiralBlocks(p.x, p.z, feetY, height)) { p.x = ox; p.z = oz; }
     }
+  }
+  /** Is there something above a crouching player that would hit their head if they stood up? */
+  headBlocked(x, z, rad, feetY) {
+    for (const r of this.rects) {
+      if (!r.active || r.h <= feetY + 0.36 || r.y0 < feetY + 1.0 || r.y0 >= feetY + 1.7) continue;
+      if (circleOverlapsRect(x, z, rad * 0.95, r)) return true;
+    }
+    return false;
   }
   groundAt(x, z, rad, feetY) {
     let g = 0;
@@ -1836,6 +1870,12 @@ export class World {
         it.angle += (target - it.angle) * (1 - Math.exp(-9 * dt));
         it.pivot.rotation.y = (it.base || 0) + it.angle;
         if (it.rect) it.rect.active = Math.abs(it.angle) < 0.45;
+        if (it.kind === 'door') {
+          it.pivot.updateMatrixWorld(true);
+          const a = new THREE.Vector3(0.0, 0, 0).applyMatrix4(it.pivot.matrixWorld);
+          const b = new THREE.Vector3(it.width, 0, 0).applyMatrix4(it.pivot.matrixWorld);
+          it.seg = { ax: a.x, az: a.z, bx: b.x, bz: b.z, y0: a.y };
+        }
         if (it.light) it.light.emissiveIntensity = Math.abs(it.angle) > 0.2 ? 1.0 : 0;
       }
     }
@@ -1859,10 +1899,28 @@ export class World {
     for (const f of this.furniture) {
       f.x = f.tx = f.home.x; f.z = f.tz = f.home.z; f.y = f.ty = f.home.y; f.ry = f.home.ry; f.rx = f.rz = 0;
       f.vx = f.vy = f.vz = 0; f.state = 'rest'; f.carrier = null; f.hit = false;
-      f.mesh.position.set(f.x, f.y, f.z); f.mesh.rotation.set(0, f.ry, 0);
+      f.sx = f.sz = 0;
+      f.mesh.position.set(f.x, f.y + f.half.y, f.z); f.mesh.rotation.set(0, f.ry, 0);
     }
   }
 }
+
+const _e = new THREE.Euler(), _qv = new THREE.Vector3();
+/** Shape of a furniture piece in its current rotation: lift (center above its lowest point), height, horizontal radius. */
+export function furnShape(f) {
+  _e.set(f.rx, f.ry, f.rz);
+  let minY = Infinity, maxY = -Infinity, rad = 0;
+  const { x: hx, y: hy, z: hz } = f.half;
+  for (let i = 0; i < 8; i++) {
+    _qv.set(i & 1 ? hx : -hx, i & 2 ? hy : -hy, i & 4 ? hz : -hz).applyEuler(_e);
+    if (_qv.y < minY) minY = _qv.y;
+    if (_qv.y > maxY) maxY = _qv.y;
+    rad = Math.max(rad, Math.hypot(_qv.x, _qv.z));
+  }
+  return { lift: -minY, height: maxY - minY, rad: Math.max(0.15, rad * 0.78) };
+}
+export const QUARTER = Math.PI / 2;
+export const snapQuarter = (a) => Math.round(a / QUARTER) * QUARTER;
 
 
 // =====================================================================

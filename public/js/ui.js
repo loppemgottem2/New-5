@@ -55,17 +55,8 @@ export class HUD {
         joyEl.classList.add('active');
         this.joy = { id: e.pointerId, cx: e.clientX, cy: e.clientY, r: size * 0.42, t0: performance.now(), lx: e.clientX, ly: e.clientY };
       } else {
-        // two fingers landing together = pinch, even if the first one started on the joystick side
-        const j = this.joy;
-        if (j.id !== null && performance.now() - j.t0 < 260 && Math.hypot(j.lx - j.cx, j.ly - j.cy) < 14) {
-          this.looks.set(j.id, { x: j.lx, y: j.ly });
-          this.joy = { id: null, cx: 0, cy: 0, r: 60 };
-          this.input.mx = 0; this.input.my = 0;
-          restJoy();
-          delete joyEl.dataset.tx; delete joyEl.dataset.ty;
-        }
-        this.looks.set(e.pointerId, { x: e.clientX, y: e.clientY });
-        if (this.looks.size === 2) this.pinchDist = this.pinchDistance();
+        this.looks.set(e.pointerId, { x: e.clientX, y: e.clientY, t0: performance.now() });
+        this.startPinch();
       }
       try { layer.setPointerCapture(e.pointerId); } catch { /* ignore */ }
     });
@@ -90,9 +81,16 @@ export class HUD {
       if (!lp) return;
       if (this.looks.size >= 2) {
         lp.x = e.clientX; lp.y = e.clientY;
+        // zoom only for a deliberate two-finger pinch (never while the joystick is held),
+        // and only after the fingers have moved apart/together by a clear amount
+        if (!this.pinch || this.joy.id !== null) return;
         const nd = this.pinchDistance();
-        this.input.zoom += (this.pinchDist - nd) * 0.02;
-        this.pinchDist = nd;
+        const total = nd - this.pinch.d0;
+        if (!this.pinch.on && Math.abs(total) > 40) { this.pinch.on = true; this.pinchDist = nd; }
+        if (this.pinch.on) {
+          this.input.zoom += (this.pinchDist - nd) * 0.012;
+          this.pinchDist = nd;
+        }
         return;
       }
       this.input.lookX += e.clientX - lp.x;
@@ -106,7 +104,7 @@ export class HUD {
         restJoy();
         delete $('joy').dataset.tx; delete $('joy').dataset.ty;
       }
-      if (this.looks.delete(e.pointerId) && this.looks.size === 2) this.pinchDist = this.pinchDistance();
+      if (this.looks.delete(e.pointerId)) { this.pinch = null; if (this.looks.size === 2) this.startPinch(); }
     };
     layer.addEventListener('pointerup', end);
     layer.addEventListener('pointercancel', end);
@@ -114,6 +112,14 @@ export class HUD {
     // mouse wheel zoom (desktop testing)
     layer.addEventListener('wheel', (e) => { if (this.enabled) this.input.zoom += e.deltaY * 0.004; }, { passive: true });
     layer.addEventListener('contextmenu', (e) => e.preventDefault());
+  }
+  /** A pinch only counts when both fingers land on the look area at nearly the same time. */
+  startPinch() {
+    this.pinch = null;
+    if (this.looks.size !== 2 || this.joy.id !== null) return;
+    const [a, b] = [...this.looks.values()];
+    if (Math.abs(a.t0 - b.t0) > 350) return;
+    this.pinch = { d0: this.pinchDistance(), on: false };
   }
   pinchDistance() {
     const pts = [...this.looks.values()];
@@ -131,6 +137,7 @@ export class HUD {
     };
     hold($('btn-attack'), () => { this.input.attack = true; this.input.attackPressed = true; }, () => { this.input.attack = false; });
     hold($('btn-jump'), () => { this.input.jump = true; this.input.jumpHeld = true; }, () => { this.input.jumpHeld = false; });
+    hold($('btn-crouch'), () => { this.input.crouchToggle = true; });
     $('btn-restart').addEventListener('click', () => this.onRestart?.());
     $('btn-go-menu').addEventListener('click', () => this.onMenu?.());
     const prompt = $('prompt');
@@ -152,6 +159,7 @@ export class HUD {
       const k = e.key.toLowerCase();
       this.keys.add(k);
       if (k === ' ') { this.input.jump = true; this.input.jumpHeld = true; }
+      if (k === 'c' || k === 'control') this.input.crouchToggle = true;
       if (k === 'f') { this.input.attack = true; this.input.attackPressed = true; }
       if (k === 'e' && this.promptTarget) this.onPrompt?.(this.promptTarget);
       if (k >= '1' && k <= '5') this.onSlot?.(Number(k) - 1);
@@ -181,7 +189,7 @@ export class HUD {
   consumeInput() {
     const i = this.input;
     const out = { ...i };
-    i.lookX = 0; i.lookY = 0; i.zoom = 0; i.attackPressed = false; i.jump = false;
+    i.lookX = 0; i.lookY = 0; i.zoom = 0; i.attackPressed = false; i.jump = false; i.crouchToggle = false;
     return out;
   }
 
@@ -336,6 +344,7 @@ export class HUD {
     $('gameover').classList.toggle('show', show);
     if (text !== undefined) $('gameover-text').textContent = text;
   }
+  setCrouch(on) { $('btn-crouch').classList.toggle('on', on); }
   showSpectate(show) { $('spec-banner').classList.toggle('show', show); }
   setBanner(text) {
     const el = $('net-banner');

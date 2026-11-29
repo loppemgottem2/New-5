@@ -25,6 +25,7 @@ traffic. For play over the internet, deploy it to any Node host that supports We
 | Pinch | Zoom the camera. Zoom all the way in for first person: you only see your hands and legs, and other players still see your whole body |
 | Sword button | Attack with the item in your hand: swing, throw a grenade, drink or heal, toggle the flashlight |
 | Arrow button | Jump |
+| Crouch button | Crouch (toggle): crouch-walk and squeeze under low gaps |
 | Pop-up prompts | Tap "Pick up", "Open", "Turn On", "Give Teddy Bear"... on the prompt floating over the object |
 | Hotbar, backpack | Tap a slot to hold that item. The backpack opens the inventory: tap an item, then a slot, to move it. Drop or use items from there |
 | Leave | Back to the main menu (asks you to confirm) |

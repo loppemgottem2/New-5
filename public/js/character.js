@@ -601,7 +601,10 @@ export function animateRig(rig, dt) {
   let rk = Math.max(0, Math.cos(a.phase)) * 1.1 * s + 0.05;
   if (a.airborne) { lhx = -0.5; rhx = 0.2; lk = 0.9; rk = 0.5; }
   if (a.crouch > 0) {
-    lhx = rhx = -1.2 * a.crouch; lk = rk = 1.9 * a.crouch;
+    // crouched: knees bent, still stepping when moving
+    const cs = moving ? Math.sin(a.phase) * 0.35 * Math.min(1, s * 2) : 0;
+    lhx = -1.2 * a.crouch + cs; rhx = -1.2 * a.crouch - cs;
+    lk = 1.9 * a.crouch - Math.max(0, cs) * 0.4; rk = 1.9 * a.crouch - Math.max(0, -cs) * 0.4;
   }
   L[0].hip.rotation.x = damp(L[0].hip.rotation.x, lhx, k, dt);
   L[1].hip.rotation.x = damp(L[1].hip.rotation.x, rhx, k, dt);

@@ -1,6 +1,6 @@
 // Core gameplay: local player, host-authoritative simulation, replication, items, grenades, waves.
 import * as THREE from 'three';
-import { PLAYER_SPAWN, HOUSE, HOUSE_KINDS } from './world.js';
+import { PLAYER_SPAWN, HOUSE, HOUSE_KINDS, furnShape, snapQuarter } from './world.js';
 import { buildHumanoid, animateRig, startAction, setHeld, setFirstPerson, disposeRig, flashRig, DEFAULT_LOOK } from './character.js';
 import { ITEMS, FIST, isWeapon, makeItemMesh, makeGroundItem } from './items.js';
 import { Intruder, TYPES, TYPE_CODES } from './ai.js';
@@ -86,7 +86,7 @@ export class Game {
       yaw: PLAYER_SPAWN.yaw, pitch: 0.18, bodyYaw: PLAYER_SPAWN.yaw, camDist: 3.4, camCur: 3.4,
       hp: 100, dead: false, deadT: 0, inv: new Array(INV_SIZE).fill(null), sel: -1, cd: 0, pending: null,
       flashlight: false, speed: 0, interactCd: 0, stepT: 0,
-      spec: false, specPos: new THREE.Vector3(), gameOver: false,
+      spec: false, specPos: new THREE.Vector3(), gameOver: false, crouch: false, crouchAmt: 0,
     };
     this.camYaw = this.me.yaw;
     this.hud.setEnabled(true);
@@ -267,7 +267,7 @@ export class Game {
         if (from === this.myId) return;
         const r = this.getRemote(from);
         r.tx = e.x; r.ty = e.y; r.tz = e.z; r.tyaw = e.yaw; r.speed = e.sp; r.hp = e.hp; r.dead = !!e.d;
-        r.flashlight = !!e.fl; r.heldWanted = e.h || null; r.lastT = this.time; r.spec = !!e.s;
+        r.flashlight = !!e.fl; r.heldWanted = e.h || null; r.lastT = this.time; r.spec = !!e.s; r.crouch = !!e.cr;
         if (from === this.net?.hostId) this.lastHostT = this.time;
         if (!r.init) { r.init = true; r.x = e.x; r.y = e.y; r.z = e.z; r.yaw = e.yaw; }
         break;
@@ -459,7 +459,7 @@ export class Game {
   respawn() {
     const me = this.me;
     if (me.rig.rag) stopRagdoll(me.rig);
-    me.dead = false; me.spec = false; me.gameOver = false;
+    me.dead = false; me.spec = false; me.gameOver = false; me.crouch = false; this.hud.setCrouch(false);
     me.hp = 100;
     me.pos.set(PLAYER_SPAWN.x + rand(-1.5, 1.5), 0, PLAYER_SPAWN.z);
     me.vx = me.vz = me.vy = 0;
@@ -571,6 +571,11 @@ export class Game {
         const dmg = clamp(+m.dmg || 0, 0, 80);
         i.damage(dmg, from, +m.x || 0, +m.z || 0, { ix: +m.ix || 0, iz: +m.iz || 0, part: m.part, knock: clamp(+m.knock || 0, 0, 1) });
         if (this.online) this.bcast({ e: 'fx', k: 'imp_' + (m.mat || 'fist'), x: +i.x.toFixed(1), z: +i.z.toFixed(1), from });
+        break;
+      }
+      case 'push': {
+        const f = this.world.furniture[m.i | 0];
+        if (f) this.hostPushFurniture(f, clamp(+m.dx || 0, -0.4, 0.4), clamp(+m.dz || 0, -0.4, 0.4));
         break;
       }
       case 'gren': {
@@ -722,7 +727,7 @@ export class Game {
     const w = this.world;
     if (f.state === 'carried') {
       const c = this.intruders.get(f.carrier);
-      if (!c || !c.alive) { f.state = 'flying'; f.carrier = null; f.vx = f.vy = f.vz = 0; f.hit = true; return; }
+      if (!c || !c.alive) { this.launchFurniture(f, 0, 0, 0, 2); f.hit = true; return; }
       f.x = c.x + Math.sin(c.rot) * 0.05; f.z = c.z + Math.cos(c.rot) * 0.05; f.y = c.y + 2.02;
       f.ry = c.rot; f.rx = 0; f.rz = 0;
       f.dirty = true;
@@ -732,12 +737,13 @@ export class Game {
     f.dirty = true;
     const steps = 3, h = dt / steps;
     for (let s = 0; s < steps; s++) {
+      const sh = furnShape(f);
       f.vy -= 9.8 * h;
       const p = { x: f.x + f.vx * h, z: f.z + f.vz * h };
-      // walls
+      // walls (bounce off with some energy loss)
       for (const r of w.rects) {
-        if (!r.active || r.h <= f.y + 0.1 || r.y0 >= f.y + f.h) continue;
-        const push = circleRect(p.x, p.z, f.rad, r);
+        if (!r.active || r.h <= f.y + 0.1 || r.y0 >= f.y + sh.height) continue;
+        const push = circleRect(p.x, p.z, sh.rad, r);
         if (push) {
           p.x += push[0]; p.z += push[1];
           const len = Math.hypot(push[0], push[1]) || 1;
@@ -745,52 +751,128 @@ export class Game {
           const vn = f.vx * nx + f.vz * nz;
           if (vn < 0) {
             const spd = Math.hypot(f.vx, f.vz);
-            f.vx -= 1.3 * vn * nx; f.vz -= 1.3 * vn * nz;
-            f.vx *= 0.55; f.vz *= 0.55;
+            f.vx -= 1.35 * vn * nx; f.vz -= 1.35 * vn * nz;
+            f.vx *= 0.6; f.vz *= 0.6;
+            f.sx += (Math.random() - 0.5) * spd; f.sz += (Math.random() - 0.5) * spd;
             if (spd > 4) this.hostFx('crash', f.x, f.z);
           }
         }
       }
+      w.doorPush(p, sh.rad * 0.8, f.y, f.y + sh.height);
+      // other furniture: knock it and bounce
+      for (const o of w.furniture) {
+        if (o === f || o.state === 'carried') continue;
+        const os = furnShape(o);
+        if (f.y > o.y + os.height || o.y > f.y + sh.height) continue;
+        const dx = p.x - o.x, dz = p.z - o.z, d = Math.hypot(dx, dz), min = sh.rad + os.rad;
+        if (d >= min || d < 1e-4) continue;
+        const nx = dx / d, nz = dz / d, ov = min - d;
+        const share = o.mass / (o.mass + f.mass);
+        p.x += nx * ov * share;
+        const vn = f.vx * nx + f.vz * nz;
+        if (vn < 0) {
+          f.vx -= 1.3 * vn * nx; f.vz -= 1.3 * vn * nz;
+          if (o.state === 'rest' && Math.abs(vn) > 2.5) this.launchFurniture(o, -nx * Math.abs(vn) * 0.5 * (f.mass / o.mass), 1.2, -nz * Math.abs(vn) * 0.5 * (f.mass / o.mass), Math.abs(vn));
+          f.vx *= 0.7; f.vz *= 0.7;
+        }
+        p.z += nz * ov * share;
+      }
       f.x = p.x; f.z = p.z;
       f.y += f.vy * h;
       const ceil = w.ceilAt(f.x, f.z, f.y + 0.1);
-      if (f.y + f.h > ceil - 0.05) { f.y = ceil - 0.05 - f.h; f.vy = -Math.abs(f.vy) * 0.3; }
-      const ground = w.groundAt(f.x, f.z, f.rad, f.y + 0.05);
+      if (f.y + sh.height > ceil - 0.05) { f.y = ceil - 0.05 - sh.height; f.vy = -Math.abs(f.vy) * 0.3; }
+      const ground = this.furnGround(f, sh);
       if (f.y <= ground) {
         f.y = ground;
-        if (f.vy < -3) { f.vy = -f.vy * 0.22; this.hostFx('crash', f.x, f.z); } else f.vy = 0;
-        f.vx *= 0.8; f.vz *= 0.8;
+        if (f.vy < -3) {
+          f.vy = -f.vy * 0.25;
+          f.sx = f.sx * 0.6 + (Math.random() - 0.5) * 3; f.sz = f.sz * 0.6 + (Math.random() - 0.5) * 3;
+          this.hostFx('crash', f.x, f.z);
+        } else f.vy = 0;
+        f.vx *= 0.78; f.vz *= 0.78;
       }
       // hit players
       const spd = Math.hypot(f.vx, f.vy, f.vz);
       if (!f.hit && spd > 3.5) {
         for (const pl of this.aiPlayers()) {
           const d = Math.hypot(pl.x - f.x, pl.z - f.z);
-          if (d > f.rad + 1.2) continue;
+          if (d > sh.rad + 1.2) continue;
           const rig = this.playerRig(pl.id);
-          const hitLimb = rig ? sphereHitsRig(new THREE.Vector3(f.x, f.y + f.h / 2, f.z), Math.max(f.rad, f.h * 0.45) * 0.85, rig)
-            : (d < f.rad + 0.34 && f.y < pl.y + 1.8 && f.y + f.h > pl.y + 0.1);
+          const hitLimb = rig ? sphereHitsRig(new THREE.Vector3(f.x, f.y + sh.lift, f.z), Math.max(sh.rad, sh.height * 0.45) * 0.85, rig)
+            : (d < sh.rad + 0.34 && f.y < pl.y + 1.8 && f.y + sh.height > pl.y + 0.1);
           if (hitLimb) {
             const dmg = clamp(f.mass * spd * 0.33, 6, 55);
             this.hostDamagePlayer(pl.id, dmg, f.x, f.z, 'furniture');
             this.hostFx('crash', f.x, f.z);
             f.hit = true;
             f.vx *= -0.25; f.vz *= -0.25;
+            f.sx += (Math.random() - 0.5) * 6; f.sz += (Math.random() - 0.5) * 6;
             break;
           }
         }
       }
     }
-    const ground = w.groundAt(f.x, f.z, f.rad, f.y + 0.05);
+    const sh = furnShape(f);
+    const ground = this.furnGround(f, sh);
     const airborne = f.y > ground + 0.03;
-    if (airborne) { f.ry += f.spin * dt; f.rx += f.spin * dt * 0.4; }
-    else {
-      f.rx = damp(f.rx, 0, 8, dt); f.rz = damp(f.rz, 0, 8, dt);
-      if (Math.hypot(f.vx, f.vz) < 0.5 && Math.abs(f.vy) < 0.5) {
-        f.state = 'rest'; f.vx = f.vy = f.vz = 0; f.rx = 0; f.rz = 0; f.hit = false;
-      }
+    // tumble freely; on the ground gravity rolls a tilted piece over onto whichever face is nearest
+    f.ry += f.spin * dt; f.rx += f.sx * dt; f.rz += f.sz * dt;
+    if (!airborne) {
+      const pull = (a) => { const t = snapQuarter(a); return (t - a) * 30; };
+      f.sx = (f.sx + pull(f.rx) * dt) * 0.9;
+      f.sz = (f.sz + pull(f.rz) * dt) * 0.9;
+      f.spin *= 0.88;
+      const still = Math.hypot(f.vx, f.vz) < 0.15 && Math.abs(f.vy) < 0.3 && Math.abs(f.sx) + Math.abs(f.sz) < 0.15
+        && Math.abs(snapQuarter(f.rx) - f.rx) + Math.abs(snapQuarter(f.rz) - f.rz) < 0.02;
+      if (still) this.settleFurniture(f);
     }
     f.tx = f.x; f.ty = f.y; f.tz = f.z;
+  }
+
+  /** Highest surface under a furniture piece: floor, other resting furniture. */
+  furnGround(f, sh) {
+    let g = this.world.groundAt(f.x, f.z, sh.rad, f.y + 0.05);
+    for (const o of this.world.furniture) {
+      if (o === f || o.state !== 'rest') continue;
+      const os = furnShape(o);
+      if (Math.hypot(o.x - f.x, o.z - f.z) < Math.max(os.rad, sh.rad) * 0.8 && o.y + os.height <= f.y + 0.3) g = Math.max(g, o.y + os.height);
+    }
+    return g;
+  }
+
+  /** Physics went quiet: the piece sleeps exactly as it landed. */
+  settleFurniture(f) {
+    f.state = 'rest'; f.vx = f.vy = f.vz = 0; f.sx = f.sz = 0; f.spin = 0; f.hit = false;
+    f.y = this.furnGround(f, furnShape(f));
+    f.dirty = true;
+  }
+
+  launchFurniture(f, vx, vy, vz, spinAmt = 4) {
+    f.state = 'flying'; f.carrier = null;
+    f.vx = vx; f.vy = vy; f.vz = vz;
+    f.spin = rand(-1, 1) * spinAmt; f.sx = rand(-1, 1) * spinAmt; f.sz = rand(-1, 1) * spinAmt;
+    f.dirty = true;
+  }
+
+  /** Host: a player walked into a piece: it gets a shove (velocity), lighter pieces move faster, tall ones can topple. */
+  hostPushFurniture(f, dx, dz) {
+    if (!f || f.state === 'carried') return;
+    const l = Math.hypot(dx, dz);
+    if (l < 1e-5) return;
+    const k = clamp(26 / f.mass, 2.5, 8); // shove strength per meter of overlap
+    const sh = furnShape(f);
+    f.state = 'flying';
+    f.vx += (dx / l) * Math.min(l * k * 6, 2.6 * (6 / f.mass + 0.5));
+    f.vz += (dz / l) * Math.min(l * k * 6, 2.6 * (6 / f.mass + 0.5));
+    const sp = Math.hypot(f.vx, f.vz), cap = 3.2;
+    if (sp > cap) { f.vx *= cap / sp; f.vz *= cap / sp; }
+    // tall pieces get a little top-heavy torque from the push
+    if (sh.height > 1.0) {
+      const yawd = Math.atan2(dx, dz) - f.ry;
+      const t = l * 14 * (sh.height - 0.8);
+      f.sx += Math.cos(yawd) * t; f.sz -= Math.sin(yawd) * t;
+    }
+    f.dirty = true;
   }
 
   // =====================================================================
@@ -1120,35 +1202,62 @@ export class Game {
     let dx = fx * -my + rx * mx, dz = fz * -my + rz * mx;
     const dl = Math.hypot(dx, dz);
     if (dl > 1e-4) { dx /= dl; dz /= dl; }
-    // walk with a light push, run when the joystick is pushed all the way (any direction)
-    const speed = mag >= 0.85 ? 5.2 : mag < 0.05 ? 0 : 1.6 + 1.4 * (mag / 0.85);
+    // crouch toggle (can't stand up under something low)
+    if (inp.crouchToggle) {
+      if (me.crouch && w.headBlocked(me.pos.x, me.pos.z, 0.3, me.pos.y)) this.hud.toast('No room to stand up here', '', 1200);
+      else me.crouch = !me.crouch;
+      this.hud.setCrouch(me.crouch);
+    }
+    // walk with a light push, run when the joystick is pushed all the way (any direction); crouch-walk is slow
+    let speed = mag >= 0.85 ? 5.2 : mag < 0.05 ? 0 : 1.6 + 1.4 * (mag / 0.85);
+    if (me.crouch) speed = Math.min(speed, mag < 0.05 ? 0 : 1.2 + 0.9 * mag);
     me.vx = damp(me.vx, dx * speed, me.grounded ? 12 : 3, dt);
     me.vz = damp(me.vz, dz * speed, me.grounded ? 12 : 3, dt);
     const prev = { x: me.pos.x, z: me.pos.z };
     const p = { x: me.pos.x, z: me.pos.z };
-    w.moveCircle(p, 0.3, me.pos.y, me.vx * dt, me.vz * dt);
-    // furniture + intruders push
-    for (const f of w.furniture) {
-      if (f.state === 'flying') continue;
-      if (f.state === 'rest' && me.pos.y >= f.y + f.h - 0.05) continue;
-      if (f.state === 'carried') continue;
-      const ox = p.x - f.x, oz = p.z - f.z, d = Math.hypot(ox, oz), min = f.rad + 0.28;
-      if (d < min && d > 1e-4) { p.x += (ox / d) * (min - d); p.z += (oz / d) * (min - d); }
+    w.moveCircle(p, 0.3, me.pos.y, me.vx * dt, me.vz * dt, me.crouch ? 1.0 : 1.7);
+    // furniture: walk into it to push it (lighter pieces move more), duck under things that are high enough
+    const pH = me.crouch ? 1.0 : 1.7;
+    w.furniture.forEach((f, idx) => {
+      if (f.state === 'carried' || (f.state === 'flying' && Math.hypot(f.vx, f.vy, f.vz) > 3.5)) return;
+      const sh = furnShape(f);
+      const top = f.y + sh.height;
+      if (me.pos.y >= top - 0.36 || f.y >= me.pos.y + pH) return;
+      const ox = p.x - f.x, oz = p.z - f.z, d = Math.hypot(ox, oz), min = sh.rad + 0.28;
+      if (d >= min || d < 1e-4) return;
+      const ov = min - d;
+      const give = clamp(4.2 / f.mass, 0.35, 0.9); // how much the furniture moves vs. you
+      const fdx = (-ox / d) * ov * give, fdz = (-oz / d) * ov * give;
+      p.x += (ox / d) * ov * (1 - give); p.z += (oz / d) * ov * (1 - give);
+      if (this.isHost) this.hostPushFurniture(f, fdx, fdz);
+      else {
+        f.x += fdx; f.z += fdz; f.tx = f.x; f.tz = f.z; // predict locally
+        this.pushAcc = this.pushAcc || new Map();
+        const a = this.pushAcc.get(idx) || { dx: 0, dz: 0 };
+        a.dx += fdx; a.dz += fdz;
+        this.pushAcc.set(idx, a);
+      }
+    });
+    if (this.pushAcc && this.pushAcc.size && (this.pushT = (this.pushT || 0) - dt) <= 0) {
+      this.pushT = 0.08;
+      for (const [i, a] of this.pushAcc) this.toHost({ a: 'push', i, dx: +a.dx.toFixed(3), dz: +a.dz.toFixed(3) });
+      this.pushAcc.clear();
     }
     for (const i of this.intruders.values()) {
       if (!i.alive) continue;
       const ox = p.x - i.x, oz = p.z - i.z, d = Math.hypot(ox, oz), min = 0.58;
       if (d < min && d > 1e-4) { p.x += (ox / d) * (min - d) * 0.7; p.z += (oz / d) * (min - d) * 0.7; }
     }
-    w.resolveCircle(p, 0.3, me.pos.y);
+    w.resolveCircle(p, 0.3, me.pos.y, pH);
     me.pos.x = p.x; me.pos.z = p.z;
     // vertical
     let ground = w.groundAt(me.pos.x, me.pos.z, 0.3, me.pos.y);
     for (const f of w.furniture) {
       if (f.state !== 'rest') continue;
-      if (Math.hypot(me.pos.x - f.x, me.pos.z - f.z) < f.rad && me.pos.y >= f.y + f.h - 0.36) ground = Math.max(ground, f.y + f.h);
+      const sh = furnShape(f);
+      if (Math.hypot(me.pos.x - f.x, me.pos.z - f.z) < sh.rad && me.pos.y >= f.y + sh.height - 0.36) ground = Math.max(ground, f.y + sh.height);
     }
-    if (inp.jump && me.grounded) { me.vy = 6.4; me.grounded = false; sfx.jump(); }
+    if (inp.jump && me.grounded) { me.vy = me.crouch ? 5.0 : 6.4; me.grounded = false; sfx.jump(); }
     me.vy -= GRAV * dt;
     me.pos.y += me.vy * dt;
     if (me.pos.y <= ground) {
@@ -1314,9 +1423,8 @@ export class Game {
         const df = Math.hypot(f.x - e.x, f.z - e.z);
         if (df > R * 0.8 || w.losBlocked(e.x, e.z, f.x, f.z, 0.6, e.y)) continue;
         const k = (1 - df / (R * 0.8)) * 9 / Math.sqrt(f.mass);
-        f.state = 'flying'; f.hit = true;
-        f.vx += ((f.x - e.x) / (df || 1)) * k * 2; f.vz += ((f.z - e.z) / (df || 1)) * k * 2; f.vy += k * 1.4;
-        f.spin = rand(-8, 8);
+        this.launchFurniture(f, f.vx + ((f.x - e.x) / (df || 1)) * k * 2, f.vy + k * 1.4, f.vz + ((f.z - e.z) / (df || 1)) * k * 2, 8);
+        f.hit = true;
       }
     }
   }
@@ -1398,6 +1506,7 @@ export class Game {
       r.rig.root.rotation.y = r.yaw;
       const a = r.rig.anim;
       a.speed = r.speed || 0; a.dead = r.dead ? 1 : 0;
+      a.crouch = damp(a.crouch, r.crouch ? 0.62 : 0, 10, dt);
       a.hold = !!r.heldWanted;
       setHeld(r.rig, r.heldWanted, makeItemMesh);
       animateRig(r.rig, dt);
@@ -1408,7 +1517,7 @@ export class Game {
       if (this.stateT <= 0) {
         this.stateT = STATE_RATE;
         const me = this.me;
-        this.net.relay('all', { e: 'p', x: +me.pos.x.toFixed(2), y: +me.pos.y.toFixed(2), z: +me.pos.z.toFixed(2), yaw: +me.bodyYaw.toFixed(2), sp: +me.speed.toFixed(1), hp: Math.round(me.hp), d: me.dead ? 1 : 0, h: this.heldType() || '', fl: me.flashlight ? 1 : 0, s: me.spec ? 1 : 0 });
+        this.net.relay('all', { e: 'p', x: +me.pos.x.toFixed(2), y: +me.pos.y.toFixed(2), z: +me.pos.z.toFixed(2), yaw: +me.bodyYaw.toFixed(2), sp: +me.speed.toFixed(1), hp: Math.round(me.hp), d: me.dead ? 1 : 0, h: this.heldType() || '', fl: me.flashlight ? 1 : 0, s: me.spec ? 1 : 0, cr: me.crouch ? 1 : 0 });
       }
       this.hbT -= dt;
       if (this.hbT <= 0) this.sendHeartbeat();
@@ -1427,8 +1536,8 @@ export class Game {
           f.ry = c.rot; f.rx = 0; f.rz = 0;
         }
       }
-      f.mesh.position.set(f.x, f.y, f.z);
       f.mesh.rotation.set(f.rx, f.ry, f.rz);
+      f.mesh.position.set(f.x, f.y + furnShape(f).lift, f.z);
     }
     for (const it of this.items.values()) it.mesh.visible = !it.container || this.world.isContainerOpen(it.container);
     this.renderMe(dt);
@@ -1462,6 +1571,8 @@ export class Game {
     a.pitch = me.pitch;
     const held = this.heldType();
     a.hold = !!held;
+    me.crouchAmt = damp(me.crouchAmt, me.crouch ? 1 : 0, 10, dt);
+    a.crouch = me.crouchAmt * 0.62;
     setHeld(rig, held, makeItemMesh);
     setFirstPerson(rig, !!this.fpView && !me.dead);
     animateRig(rig, dt);
@@ -1498,14 +1609,14 @@ export class Game {
     }
     this.fpView = fp;
     if (fp) {
-      const crouch = 0;
+      const crouch = me.crouchAmt * 0.6;
       cam.position.set(me.pos.x + Math.sin(me.bodyYaw) * 0.1, me.pos.y + 1.64 - crouch, me.pos.z + Math.cos(me.bodyYaw) * 0.1);
       cam.position.x += jx; cam.position.y += jy;
       cam.lookAt(cam.position.x + dir.x, cam.position.y + dir.y, cam.position.z + dir.z);
       if (me.camDist < 0.75) me.camCur = 0;
       return;
     }
-    const pivotY = me.pos.y + (me.dead ? 0.6 : 1.6);
+    const pivotY = me.pos.y + (me.dead ? 0.6 : 1.6 - me.crouchAmt * 0.55);
     // over-the-shoulder offset so the character doesn't block the middle of the screen
     const rxv = -Math.cos(me.yaw), rzv = Math.sin(me.yaw);
     let off = me.dead ? 0 : Math.min(0.5, me.camDist * 0.15);
